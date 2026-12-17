@@ -1,0 +1,55 @@
+export function escapeHtml(value) {
+  const str = value == null ? "" : String(value);
+  return str
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+export function formatMoney(amount, currency = "INR") {
+  if (amount == null || Number.isNaN(Number(amount))) return "—";
+  const symbol = currency === "USD" ? "$" : currency === "EUR" ? "€" : "₹";
+  return `${symbol}${Number(amount).toLocaleString("en-IN", {
+    maximumFractionDigits: 0,
+  })}`;
+}
+
+export async function apiFetch(url, options = {}) {
+  const resp = await fetch(url, {
+    headers: { "Content-Type": "application/json", ...(options.headers || {}) },
+    ...options,
+  });
+  const text = await resp.text();
+  let data = null;
+  try {
+    data = text ? JSON.parse(text) : {};
+  } catch {
+    data = { raw: text };
+  }
+  if (!resp.ok) {
+    const msg = (data && data.error) || `Request failed (${resp.status})`;
+    throw new Error(msg);
+  }
+  return data;
+}
+
+export function showToast(message, variant = "info") {
+  let stack = document.getElementById("toast-stack");
+  if (!stack) {
+    stack = document.createElement("div");
+    stack.id = "toast-stack";
+    stack.style.cssText =
+      "position:fixed;top:72px;right:20px;z-index:80;display:flex;flex-direction:column;gap:8px;max-width:340px;";
+    document.body.appendChild(stack);
+  }
+  const el = document.createElement("div");
+  el.className = `alert alert-${variant}`;
+  el.style.boxShadow = "var(--shadow-md)";
+  el.textContent = message;
+  stack.appendChild(el);
+  setTimeout(() => {
+    el.remove();
+  }, 3600);
+}

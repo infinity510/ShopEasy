@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DealScope — Multi-Site &amp; Dealer Product Comparison</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="top-bar">
+      <div class="brand-group">
+        <div class="brand-logo" aria-hidden="true">DS</div>
+        <div>
+          <h1 class="brand-title">DealScope</h1>
+          <p class="brand-subtitle">Multi-Site &amp; Dealer Review + Cost Intelligence</p>
+        </div>
+        <span id="mode-badge" class="pill pill-info">Demo + Custom Ready</span>
+      </div>
+
+      <div class="top-actions">
+        <div id="auth-controls" class="auth-controls"></div>
+        <button id="btn-open-custom-offer" class="btn btn-secondary" type="button">
+          + Add Dealer Offer
+        </button>
+        <button id="btn-open-saved" class="btn btn-secondary" type="button">
+          Saved Lists &amp; History
+        </button>
+        <div class="export-group" id="export-controls" hidden>
+          <button id="btn-export-csv" class="btn btn-secondary" type="button">Export CSV</button>
+          <button id="btn-export-json" class="btn btn-secondary" type="button">JSON</button>
+        </div>
+        <button id="btn-open-settings" class="btn btn-ghost" type="button" title="Settings &amp; Live API">
+          Settings
+        </button>
+        <button id="btn-toggle-theme" class="btn btn-ghost" type="button" title="Toggle Dark/Light Mode">
+          Dark Mode
+        </button>
+      </div>
+    </header>
+
+    <main class="workspace">
+      <aside class="control-rail" aria-label="Comparison configuration">
+        <section class="panel" id="panel-products"></section>
+        <section class="panel" id="panel-sites"></section>
+        <section class="panel" id="panel-filters"></section>
+      </aside>
+
+      <section class="results-canvas" aria-live="polite">
+        <div id="global-alerts"></div>
+        <div id="results-root"></div>
+      </section>
+    </main>
+  </div>
+
+  <div id="compare-tray" class="compare-tray" hidden></div>
+  <div id="modal-root"></div>
+
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>
