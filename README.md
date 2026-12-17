@@ -1,4 +1,4 @@
-# DealScope — Multi-Site & Multi-Dealer Product Comparison
+# ShopEasy — Multi-Site & Multi-Dealer Product Comparison
 
 Web application for comparing one or multiple products across e-commerce websites (`Flipkart`, `Amazon.in`, `Croma`, `Reliance Digital`, `Tata CLiQ`, `Vijay Sales`, `JioMart`, `Meesho`, plus custom stores) and across individual dealers/sellers within each website—incorporating **location-based deliverability**, **Bayesian-adjusted product & dealer ratings**, **landed cost**, and **multi-product basket optimization**.
 
@@ -15,6 +15,8 @@ Web application for comparing one or multiple products across e-commerce website
 - **Multi-Product Basket Optimizer**: Compares **Optimal Split-Cart**, **Best Single-Site Consolidated**, **Lowest Total Cost**, and **Highest Reviews & Trust** strategies.
 - **Side-by-Side Pin & Compare**: Pin 2–4 dealers (even on the same site) to inspect every metric column-by-column.
 - **Custom Dealer Quotes & URL Metadata**: Paste a product URL to extract public `JSON-LD` / OpenGraph metadata (reporting anti-bot/CAPTCHA gates honestly without bypassing them) or add/save custom dealer offers in SQLite.
+- **Google Sign-In & Per-Account Isolation**: Authenticate via Google OAuth 2.0 / Google Identity Services to save shopping lists, custom dealer quotes, custom websites, delivery location preferences, and comparison history per Google account in SQLite.
+- **Granular Filters**: Filter results by **Brand**, **Price Range**, **Product Rating Range** (min–max stars), **Seller Rating**, **Minimum Number of Reviews**, **Fulfillment Tier** (`Brand Official`, `Prime / Flipkart Assured`, `Verified Seller`, `3P Seller`), **Deliverability**, **Stock**, **COD Availability**, and **Max Delivery ETA**.
 - **Export & Persistence**: Save shopping lists, review recent comparison history, and export reports to CSV or JSON.
 
 ## Setup & Running Locally
@@ -28,6 +30,19 @@ python3 -m app.main
 ```
 
 Then open [http://127.0.0.1:8765](http://127.0.0.1:8765) in your browser.
+
+### Optional Google Sign-In Configuration
+To enable real Google Sign-In for customer accounts, create an OAuth 2.0 Web Client in Google Cloud Console with:
+- Authorized JavaScript Origin: `http://127.0.0.1:8765` (or `http://localhost:8765`)
+- Authorized Redirect URI: `http://127.0.0.1:8765/api/auth/google/callback`
+
+Then configure `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` via environment variables or inside the **Settings** modal:
+
+```bash
+export GOOGLE_CLIENT_ID="your_client_id.apps.googleusercontent.com"
+export GOOGLE_CLIENT_SECRET="your_client_secret"
+python3 -m app.main
+```
 
 ### Optional Live Shopping API Configuration
 To augment the preloaded demo catalog and manual quotes with live Google Shopping results, configure a `SERPAPI_KEY` either in the **Settings** modal inside the app or via environment variable:

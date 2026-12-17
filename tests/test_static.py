@@ -25,7 +25,7 @@ async def test_index_and_all_static_modules_served(tmp_path: Path) -> None:
         resp = await client.get("/")
         assert resp.status == 200
         html = await resp.text()
-        assert "DealScope" in html
+        assert "ShopEasy" in html
 
         # Verify stylesheet & root entrypoint
         css_resp = await client.get("/static/styles.css")
@@ -45,11 +45,15 @@ async def test_index_and_all_static_modules_served(tmp_path: Path) -> None:
             assert mod_resp.status == 200, f"Missing static module /static/{path}"
             assert "javascript" in mod_resp.headers.get("Content-Type", "")
 
-        # Verify all files in static/components exist and are non-empty
+        # Verify all files in static/components exist, are non-empty, and all relative imports resolve
         for comp_file in (STATIC_DIR / "components").glob("*.js"):
             comp_resp = await client.get(f"/static/components/{comp_file.name}")
             assert comp_resp.status == 200
-            assert len(await comp_resp.text()) > 50
+            comp_text = await comp_resp.text()
+            assert len(comp_text) > 50
+            for sub_imp in re.findall(r'from\s+"(\.\.?/[^"]+)"', comp_text):
+                resolved = (comp_file.parent / sub_imp).resolve()
+                assert resolved.exists(), f"Broken import {sub_imp} in {comp_file.name}"
     finally:
         await client.close()
 

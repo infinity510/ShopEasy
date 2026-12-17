@@ -1,22 +1,53 @@
+import { renderAuthHeader } from "./components/authModal.js";
 import { renderBasketOptimizer } from "./components/basketOptimizer.js";
 import { renderCompareTray, renderSideCompareModal } from "./components/compareDrawer.js";
 import { openCustomOfferModal } from "./components/customOfferModal.js";
 import { renderDealerMatrix } from "./components/dealerMatrix.js";
 import { renderFilterBar } from "./components/filterBar.js";
-import { renderProductQueue } from "./components/productQueue.js";
+import { renderSearchPage } from "./components/productQueue.js";
 import { openSavedListsModal, openSettingsModal } from "./components/settingsModal.js";
-import { renderSiteSelector } from "./components/siteSelector.js";
+import { renderSitesPage } from "./components/siteSelector.js";
 import { renderWinnerSummary } from "./components/winnerSummary.js";
 import { apiFetch, escapeHtml, formatMoney, showToast } from "./utils.js";
 
+function defaultFilters() {
+  return {
+    in_stock_only: true,
+    deliverable_only: true,
+    cod_only: false,
+    min_product_rating: 0,
+    max_product_rating: 5,
+    min_dealer_rating: 0,
+    min_product_reviews: 0,
+    min_price: null,
+    max_price: null,
+    selected_brands: [],
+    fulfillment_tiers: [],
+    assured_only: false,
+    max_delivery_days: null,
+    include_demo: true,
+    include_live_api: true,
+    include_manual: true,
+  };
+}
+
 const state = {
+  page: "search", // "search" | "sites" | "results"
+  auth: {
+    user: { id: "guest", email: "", name: "Guest", picture_url: "", is_authenticated: false },
+    google_oauth_configured: false,
+    google_gis_configured: false,
+    google_client_id: "",
+    redirect_uri: "",
+    guest_item_counts: { total: 0 },
+  },
   sites: [],
   selectedSites: ["flipkart", "amazon_in", "croma", "reliance_digital", "vijay_sales"],
   showAddSiteForm: false,
+  showFiltersDrawer: false,
+  showCustomPrice: false,
   location: { city: "Bengaluru", pincode: "560001" },
-  products: [
-    { name: "Apple iPhone 16", variant: "128GB", quantity: 1, max_budget: null },
-  ],
+  products: [],
   sampleBaskets: [],
   weights: {
     cost_weight: 0.5,
@@ -24,17 +55,7 @@ const state = {
     product_vs_dealer_split: 0.6,
     apply_bank_discount: true,
   },
-  filters: {
-    in_stock_only: true,
-    deliverable_only: true,
-    min_product_rating: 0,
-    min_dealer_rating: 0,
-    assured_only: false,
-    max_delivery_days: null,
-    include_demo: true,
-    include_live_api: true,
-    include_manual: true,
-  },
+  filters: defaultFilters(),
   currency: "INR",
   capabilities: {},
   isComparing: false,
@@ -47,146 +68,82 @@ const state = {
 };
 
 let rescoreTimer = null;
+let prefTimer = null;
 
-function renderControlPanels() {
-  renderProductQueue(document.getElementById("panel-products"), state, {
-    onLocationChange: (loc, fromTyping = false) => {
-      state.location = loc;
-      if (!fromTyping) {
-        renderProductQueue(document.getElementById("panel-products"), state, queueHandlersProxy());
-      }
-      if (state.comparison) scheduleRescore();
-    },
-    onAddProduct: (prod) => {
-      state.products.push(prod);
-      renderControlPanels();
-    },
-    onUpdateQty: (idx, delta) => {
-      const target = state.products[idx];
-      if (!target) return;
-      target.quantity = Math.max(1, Math.min(50, target.quantity + delta));
-      renderControlPanels();
-    },
-    onRemoveProduct: (idx) => {
-      state.products.splice(idx, 1);
-      renderControlPanels();
-    },
-    onRunCompare: runComparison,
-    onLoadSampleBasket: (basketId) => {
-      const b = state.sampleBaskets.find((item) => item.id === basketId);
-      if (!b) return;
-      state.products = b.products.map((p) => ({ ...p, max_budget: null }));
-      renderControlPanels();
-      runComparison();
-    },
-    onSaveList: async () => {
-      const name = window.prompt("Name for this shopping list:", "My Comparison List");
-      if (!name || !name.trim()) return;
-      try {
-        await apiFetch("/api/lists", {
-          method: "POST",
-          body: JSON.stringify({
-            name: name.trim(),
-            products: state.products,
-            selected_sites: state.selectedSites,
-            location: state.location,
-            weights: state.weights,
-          }),
-        });
-        showToast("Shopping list saved!", "success");
-      } catch (err) {
-        showToast(err.message, "danger");
-      }
-    },
-  });
-
-  renderSiteSelector(document.getElementById("panel-sites"), state, {
-    onToggleSite: (siteId) => {
-      const idx = state.selectedSites.indexOf(siteId);
-      if (idx >= 0) {
-        if (state.selectedSites.length === 1) {
-          showToast("Keep at least one website selected.", "warning");
-          return;
-        }
-        state.selectedSites.splice(idx, 1);
-      } else {
-        state.selectedSites.push(siteId);
-      }
-      renderControlPanels();
-    },
-    onSetSites: (ids) => {
-      state.selectedSites = ids;
-      renderControlPanels();
-    },
-    onToggleAddSiteForm: () => {
-      state.showAddSiteForm = !state.showAddSiteForm;
-      renderControlPanels();
-    },
-    onAddCustomSite: async ({ name, domain }) => {
-      try {
-        const res = await apiFetch("/api/sites", {
-          method: "POST",
-          body: JSON.stringify({ name, domain }),
-        });
-        state.sites.push(res.site);
-        state.selectedSites.push(res.site.id);
-        state.showAddSiteForm = false;
-        renderControlPanels();
-        showToast(`Added ${res.site.name}`, "success");
-      } catch (err) {
-        showToast(err.message, "danger");
-      }
-    },
-  });
-
-  renderFilterBar(document.getElementById("panel-filters"), state, {
-    onWeightsChange: (nextWeights) => {
-      state.weights = nextWeights;
-      renderFilterBar(document.getElementById("panel-filters"), state, filterHandlersProxy());
-      if (state.comparison) scheduleRescore();
-    },
-    onFiltersChange: (nextFilters) => {
-      state.filters = nextFilters;
-      renderFilterBar(document.getElementById("panel-filters"), state, filterHandlersProxy());
-      if (state.comparison) scheduleRescore();
-    },
-  });
+function navigate(page) {
+  state.page = page;
+  const targetHash = `#/${page}`;
+  if (window.location.hash !== targetHash) {
+    window.location.hash = targetHash;
+  }
+  renderApp();
+  window.scrollTo({ top: 0, behavior: "smooth" });
 }
 
-function queueHandlersProxy() {
-  return {
-    onLocationChange: (loc, fromTyping = false) => {
-      state.location = loc;
-      if (!fromTyping) {
-        renderProductQueue(document.getElementById("panel-products"), state, queueHandlersProxy());
-      }
-      if (state.comparison) scheduleRescore();
-    },
-    onAddProduct: (prod) => {
-      state.products.push(prod);
-      renderControlPanels();
-    },
-    onUpdateQty: (idx, delta) => {
-      const target = state.products[idx];
-      if (!target) return;
-      target.quantity = Math.max(1, Math.min(50, target.quantity + delta));
-      renderControlPanels();
-    },
-    onRemoveProduct: (idx) => {
-      state.products.splice(idx, 1);
-      renderControlPanels();
-    },
-    onRunCompare: runComparison,
-    onLoadSampleBasket: (basketId) => {
-      const b = state.sampleBaskets.find((item) => item.id === basketId);
-      if (!b) return;
-      state.products = b.products.map((p) => ({ ...p, max_budget: null }));
-      renderControlPanels();
-      runComparison();
-    },
-    onSaveList: async () => {
-      const name = window.prompt("Name for this shopping list:", "My Comparison List");
-      if (!name || !name.trim()) return;
+function persistLocationPreference() {
+  clearTimeout(prefTimer);
+  prefTimer = setTimeout(async () => {
+    try {
+      await apiFetch("/api/preferences", {
+        method: "POST",
+        body: JSON.stringify({ location: state.location }),
+      });
+    } catch {
+      // Non-critical background preference save
+    }
+  }, 400);
+}
+
+const searchPageHandlers = {
+  onLocationChange: (loc, fromTyping = false) => {
+    state.location = loc;
+    persistLocationPreference();
+    if (!fromTyping) {
+      renderCurrentPage();
+    }
+  },
+  onAddProduct: (prod, silent = false) => {
+    const exists = state.products.some(
+      (p) => p.name.trim().toLowerCase() === prod.name.trim().toLowerCase()
+    );
+    if (!exists) state.products.push(prod);
+    if (!silent) renderCurrentPage();
+  },
+  onAddProductAndCompare: (prod) => {
+    const exists = state.products.some(
+      (p) => p.name.trim().toLowerCase() === prod.name.trim().toLowerCase()
+    );
+    if (!exists) state.products.push(prod);
+    runComparison();
+  },
+  onUpdateQty: (idx, delta) => {
+    const target = state.products[idx];
+    if (!target) return;
+    target.quantity = Math.max(1, Math.min(50, target.quantity + delta));
+    renderCurrentPage();
+  },
+  onRemoveProduct: (idx) => {
+    state.products.splice(idx, 1);
+    renderCurrentPage();
+  },
+  onGoToSites: () => {
+    navigate("sites");
+  },
+  onRunCompare: runComparison,
+  onLoadSampleBasket: (basketId) => {
+    const b = state.sampleBaskets.find((item) => item.id === basketId);
+    if (!b) return;
+    state.products = b.products.map((p) => ({ ...p, max_budget: null }));
+    runComparison();
+  },
+  onSaveList: async () => {
+    if (!state.products.length) return;
+    const defaultTitle = state.auth.user?.is_authenticated
+      ? `${state.auth.user.name.split(" ")[0]}'s List`
+      : "My Shopping List";
+    const name = window.prompt("Name for this shopping list:", defaultTitle);
+    if (!name || !name.trim()) return;
+    try {
       await apiFetch("/api/lists", {
         method: "POST",
         body: JSON.stringify({
@@ -198,23 +155,140 @@ function queueHandlersProxy() {
         }),
       });
       showToast("Shopping list saved!", "success");
-    },
-  };
-}
+    } catch (err) {
+      showToast(err.message, "danger");
+    }
+  },
+};
 
-function filterHandlersProxy() {
-  return {
-    onWeightsChange: (nextWeights) => {
-      state.weights = nextWeights;
-      renderFilterBar(document.getElementById("panel-filters"), state, filterHandlersProxy());
-      if (state.comparison) scheduleRescore();
-    },
-    onFiltersChange: (nextFilters) => {
-      state.filters = nextFilters;
-      renderFilterBar(document.getElementById("panel-filters"), state, filterHandlersProxy());
-      if (state.comparison) scheduleRescore();
-    },
-  };
+const sitesPageHandlers = {
+  onBackToSearch: () => navigate("search"),
+  onRunCompare: runComparison,
+  onToggleSite: (siteId) => {
+    const idx = state.selectedSites.indexOf(siteId);
+    if (idx >= 0) {
+      if (state.selectedSites.length === 1) {
+        showToast("Keep at least one website selected.", "warning");
+        return;
+      }
+      state.selectedSites.splice(idx, 1);
+    } else {
+      state.selectedSites.push(siteId);
+    }
+    renderCurrentPage();
+  },
+  onSetSites: (ids) => {
+    state.selectedSites = ids;
+    renderCurrentPage();
+  },
+  onToggleAddSiteForm: () => {
+    state.showAddSiteForm = !state.showAddSiteForm;
+    renderCurrentPage();
+  },
+  onAddCustomSite: async ({ name, domain }) => {
+    try {
+      const res = await apiFetch("/api/sites", {
+        method: "POST",
+        body: JSON.stringify({ name, domain }),
+      });
+      state.sites.push(res.site);
+      state.selectedSites.push(res.site.id);
+      state.showAddSiteForm = false;
+      renderCurrentPage();
+      showToast(`Added ${res.site.name}`, "success");
+    } catch (err) {
+      showToast(err.message, "danger");
+    }
+  },
+};
+
+const filterBarHandlers = {
+  onToggleFiltersDrawer: () => {
+    state.showFiltersDrawer = !state.showFiltersDrawer;
+    const filterMount = document.getElementById("results-filter-mount");
+    if (filterMount) renderFilterBar(filterMount, state, filterBarHandlers);
+  },
+  onSetCustomPriceOpen: (open) => {
+    state.showCustomPrice = open;
+    const filterMount = document.getElementById("results-filter-mount");
+    if (filterMount) renderFilterBar(filterMount, state, filterBarHandlers);
+  },
+  onWeightsChange: (nextWeights) => {
+    state.weights = nextWeights;
+    const filterMount = document.getElementById("results-filter-mount");
+    if (filterMount) renderFilterBar(filterMount, state, filterBarHandlers);
+    if (state.comparison) scheduleRescore();
+  },
+  onFiltersChange: (nextFilters, fromTyping = false) => {
+    state.filters = nextFilters;
+    if (!fromTyping) {
+      const filterMount = document.getElementById("results-filter-mount");
+      if (filterMount) renderFilterBar(filterMount, state, filterBarHandlers);
+    }
+    if (state.comparison) scheduleRescore();
+  },
+  onResetFilters: () => {
+    state.filters = defaultFilters();
+    state.showCustomPrice = false;
+    const filterMount = document.getElementById("results-filter-mount");
+    if (filterMount) renderFilterBar(filterMount, state, filterBarHandlers);
+    if (state.comparison) scheduleRescore();
+  },
+};
+
+const authHandlers = {
+  onAuthChanged: async () => {
+    await refreshStatusAndSites();
+    renderApp();
+    if (state.comparison && state.page === "results") runComparison();
+  },
+  onLogout: async () => {
+    try {
+      await apiFetch("/api/auth/logout", { method: "POST" });
+      state.comparison = null;
+      await refreshStatusAndSites();
+      navigate("search");
+      showToast("Signed out.", "info");
+    } catch (err) {
+      showToast(err.message, "danger");
+    }
+  },
+  onImportGuest: async () => {
+    try {
+      const res = await apiFetch("/api/auth/import-guest", { method: "POST" });
+      await refreshStatusAndSites();
+      renderApp();
+      showToast(`Imported ${res.migrated} item(s) into your Google account.`, "success");
+    } catch (err) {
+      showToast(err.message, "danger");
+    }
+  },
+};
+
+function renderStepNav() {
+  const nav = document.getElementById("step-nav");
+  const hasProducts = state.products.length > 0;
+  const hasResults = Boolean(state.comparison);
+
+  nav.innerHTML = `
+    <button class="step-link ${state.page === "search" ? "active" : ""}" data-nav="search" type="button">
+      1. Search &amp; Location
+    </button>
+    <button class="step-link ${state.page === "sites" ? "active" : ""}" data-nav="sites" type="button" ${
+      hasProducts ? "" : "disabled"
+    }>
+      2. Websites (${state.selectedSites.length})
+    </button>
+    <button class="step-link ${state.page === "results" ? "active" : ""}" data-nav="results" type="button" ${
+      hasResults ? "" : "disabled"
+    }>
+      3. Best Deals
+    </button>
+  `;
+
+  nav.querySelectorAll("[data-nav]").forEach((btn) => {
+    btn.addEventListener("click", () => navigate(btn.dataset.nav));
+  });
 }
 
 function getPinnedOfferObjects() {
@@ -225,77 +299,141 @@ function getPinnedOfferObjects() {
   return state.pinnedOfferIds.map((id) => byId.get(id)).filter(Boolean);
 }
 
-function renderResults() {
-  const root = document.getElementById("results-root");
-  const alertsEl = document.getElementById("global-alerts");
-  const exportControls = document.getElementById("export-controls");
-
-  if (!state.comparison) {
-    exportControls.hidden = true;
-    alertsEl.innerHTML = "";
-    root.innerHTML = `
-      <div class="hero-empty">
-        <h2>Compare Products Across Sites &amp; Dealers</h2>
-        <p>
-          Add the products you want to buy, set your delivery PIN code to verify serviceability,
-          choose websites like Flipkart, Amazon.in, and Croma, and get an explainable ranking across every seller.
-        </p>
-        <div style="display:flex;justify-content:center;gap:10px;flex-wrap:wrap;">
-          <button id="btn-hero-compare-now" class="btn btn-primary" type="button">
-            Compare Queued Item (${escapeHtml(state.products[0]?.name || "Sample")})
-          </button>
-        </div>
-        <div class="basket-launch-grid">
-          ${state.sampleBaskets
-            .map(
-              (b) => `
-            <div class="basket-launch-card" data-launch-basket="${escapeHtml(b.id)}">
-              <strong>${escapeHtml(b.name)}</strong>
-              <p class="small muted" style="margin:6px 0 0;">${escapeHtml(b.description)}</p>
-            </div>
-          `
-            )
-            .join("")}
-        </div>
-      </div>
-    `;
-    root.querySelector("#btn-hero-compare-now").addEventListener("click", runComparison);
-    root.querySelectorAll("[data-launch-basket]").forEach((card) => {
-      card.addEventListener("click", () => {
-        const b = state.sampleBaskets.find((item) => item.id === card.dataset.launchBasket);
-        if (!b) return;
-        state.products = b.products.map((p) => ({ ...p, max_budget: null }));
-        renderControlPanels();
-        runComparison();
-      });
-    });
+function renderMatrixAndTray() {
+  const cmp = state.comparison;
+  if (!cmp || state.page !== "results") {
     renderCompareTray(document.getElementById("compare-tray"), [], {});
     return;
   }
-
-  const cmp = state.comparison;
-  exportControls.hidden = false;
   const currency = cmp.currency || state.currency;
+  const activeProduct = cmp.products[state.activeProductIdx];
+  const matrixRoot = document.getElementById("dealer-matrix-root");
 
-  const sourcesText = cmp.data_sources_used.length
-    ? cmp.data_sources_used.join(", ")
-    : "no matching listings";
+  if (activeProduct && matrixRoot) {
+    renderDealerMatrix(
+      matrixRoot,
+      activeProduct,
+      {
+        currency,
+        tableSiteFilter: state.tableSiteFilter,
+        tableSort: state.tableSort,
+        showFilteredOffers: state.showFilteredOffers,
+        pinnedOfferIds: state.pinnedOfferIds,
+      },
+      {
+        onSiteFilterChange: (sid) => {
+          state.tableSiteFilter = sid;
+          renderMatrixAndTray();
+        },
+        onSortChange: (sortKey) => {
+          state.tableSort = sortKey;
+          renderMatrixAndTray();
+        },
+        onToggleShowFiltered: (show) => {
+          state.showFilteredOffers = show;
+          renderMatrixAndTray();
+        },
+        onTogglePin: (offerId) => {
+          const idx = state.pinnedOfferIds.indexOf(offerId);
+          if (idx >= 0) {
+            state.pinnedOfferIds.splice(idx, 1);
+          } else {
+            if (state.pinnedOfferIds.length >= 4) {
+              showToast("You can pin up to 4 dealers at a time.", "warning");
+              return;
+            }
+            state.pinnedOfferIds.push(offerId);
+          }
+          renderMatrixAndTray();
+        },
+        onDeleteManualOffer: async (offerId) => {
+          try {
+            await apiFetch(`/api/offers/custom/${offerId}`, { method: "DELETE" });
+            showToast("Custom offer deleted.", "info");
+            await runComparison();
+          } catch (err) {
+            showToast(err.message, "danger");
+          }
+        },
+      }
+    );
+  }
 
-  alertsEl.innerHTML = `
-    <div class="alert alert-info" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
-      <span>
-        📍 Delivery Location: <strong>${escapeHtml(cmp.resolved_location_label || "All India")}</strong>
-        · Sources: <strong>${escapeHtml(sourcesText)}</strong>
-      </span>
-      <span class="small muted">Weights: ${Math.round(cmp.weights.cost_weight * 100)}% Cost / ${Math.round(
-    cmp.weights.review_weight * 100
-  )}% Review</span>
+  const pinnedObjs = getPinnedOfferObjects();
+  renderCompareTray(document.getElementById("compare-tray"), pinnedObjs, {
+    onOpenCompareModal: () =>
+      renderSideCompareModal(document.getElementById("modal-root"), pinnedObjs, currency, () => {
+        document.getElementById("modal-root").innerHTML = "";
+      }),
+    onClearPins: () => {
+      state.pinnedOfferIds = [];
+      renderMatrixAndTray();
+    },
+  });
+}
+
+function renderResultsPage(container) {
+  const cmp = state.comparison;
+  if (!cmp) {
+    navigate("search");
+    return;
+  }
+
+  container.innerHTML = `
+    <div class="results-stack">
+      <div class="context-strip">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <span class="pill pill-success">📍 ${escapeHtml(cmp.resolved_location_label || "All India")}</span>
+          <span class="pill pill-info">${cmp.products.length} Product${cmp.products.length === 1 ? "" : "s"}</span>
+          <span class="pill pill-neutral">${cmp.selected_sites.length} Website${cmp.selected_sites.length === 1 ? "" : "s"}</span>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button id="btn-res-edit-search" class="btn btn-secondary btn-sm" type="button">Edit Product / Location</button>
+          <button id="btn-res-edit-sites" class="btn btn-secondary btn-sm" type="button">Change Websites</button>
+          <button id="btn-res-add-quote" class="btn btn-secondary btn-sm" type="button">+ Add Quote</button>
+          <button id="btn-res-csv" class="btn btn-ghost btn-sm" type="button">Export CSV</button>
+          <button id="btn-res-json" class="btn btn-ghost btn-sm" type="button">JSON</button>
+        </div>
+      </div>
+
+      ${(cmp.warnings || []).map((w) => `<div class="alert alert-warning">${escapeHtml(w)}</div>`).join("")}
+
+      <div id="results-filter-mount"></div>
+
+      <div id="results-content-body" class="results-stack"></div>
     </div>
-    ${(cmp.warnings || []).map((w) => `<div class="alert alert-warning">${escapeHtml(w)}</div>`).join("")}
   `;
 
+  container.querySelector("#btn-res-edit-search").addEventListener("click", () => navigate("search"));
+  container.querySelector("#btn-res-edit-sites").addEventListener("click", () => navigate("sites"));
+  container.querySelector("#btn-res-add-quote").addEventListener("click", openAddCustomQuoteFlow);
+  container.querySelector("#btn-res-csv").addEventListener("click", () => {
+    window.open(`/api/export/${cmp.comparison_id}?format=csv`, "_blank");
+  });
+  container.querySelector("#btn-res-json").addEventListener("click", () => {
+    window.open(`/api/export/${cmp.comparison_id}?format=json`, "_blank");
+  });
+
+  renderFilterBar(document.getElementById("results-filter-mount"), state, filterBarHandlers);
+  renderResultsOnlyBody();
+}
+
+function renderResultsOnlyBody() {
+  const cmp = state.comparison;
+  if (!cmp || state.page !== "results") return;
+  const currency = cmp.currency || state.currency;
   if (state.activeProductIdx >= cmp.products.length) state.activeProductIdx = 0;
   const activeProduct = cmp.products[state.activeProductIdx];
+  const bodyEl = document.getElementById("results-content-body");
+  if (!bodyEl) {
+    renderCurrentPage();
+    return;
+  }
+
+  const basketHtml =
+    cmp.products.length > 1
+      ? renderBasketOptimizer(cmp.basket_strategies, currency, cmp.resolved_location_label)
+      : "";
 
   const tabsHtml =
     cmp.products.length > 1
@@ -324,84 +462,65 @@ function renderResults() {
     `
       : "";
 
-  root.innerHTML = `
-    ${renderBasketOptimizer(cmp.basket_strategies, currency, cmp.resolved_location_label)}
+  bodyEl.innerHTML = `
+    ${basketHtml}
     ${tabsHtml}
     ${activeProduct ? renderWinnerSummary(activeProduct, currency) : ""}
     <div id="dealer-matrix-root"></div>
   `;
 
-  root.querySelectorAll("[data-tab-idx]").forEach((btn) => {
+  bodyEl.querySelectorAll("[data-tab-idx]").forEach((btn) => {
     btn.addEventListener("click", () => {
       state.activeProductIdx = Number(btn.dataset.tabIdx);
       state.tableSiteFilter = "all";
       state.pinnedOfferIds = [];
-      renderResults();
+      renderResultsOnlyBody();
     });
   });
 
-  if (activeProduct) {
-    renderDealerMatrix(document.getElementById("dealer-matrix-root"), activeProduct, {
-      currency,
-      tableSiteFilter: state.tableSiteFilter,
-      tableSort: state.tableSort,
-      showFilteredOffers: state.showFilteredOffers,
-      pinnedOfferIds: state.pinnedOfferIds,
-    }, {
-      onSiteFilterChange: (sid) => {
-        state.tableSiteFilter = sid;
-        renderResults();
-      },
-      onSortChange: (sortKey) => {
-        state.tableSort = sortKey;
-        renderResults();
-      },
-      onToggleShowFiltered: (show) => {
-        state.showFilteredOffers = show;
-        renderResults();
-      },
-      onTogglePin: (offerId) => {
-        const idx = state.pinnedOfferIds.indexOf(offerId);
-        if (idx >= 0) {
-          state.pinnedOfferIds.splice(idx, 1);
-        } else {
-          if (state.pinnedOfferIds.length >= 4) {
-            showToast("You can pin up to 4 dealers at a time.", "warning");
-            return;
-          }
-          state.pinnedOfferIds.push(offerId);
-        }
-        renderResults();
-      },
-      onDeleteManualOffer: async (offerId) => {
-        try {
-          await apiFetch(`/api/offers/custom/${offerId}`, { method: "DELETE" });
-          showToast("Custom offer deleted.", "info");
-          await runComparison();
-        } catch (err) {
-          showToast(err.message, "danger");
-        }
-      },
-    });
+  renderMatrixAndTray();
+}
+
+function renderCurrentPage() {
+  const pageRoot = document.getElementById("page-root");
+  if (state.page === "sites") {
+    if (!state.products.length) {
+      state.page = "search";
+    } else {
+      renderSitesPage(pageRoot, state, sitesPageHandlers);
+      renderCompareTray(document.getElementById("compare-tray"), [], {});
+      return;
+    }
   }
+  if (state.page === "results" && state.comparison) {
+    renderResultsPage(pageRoot);
+    return;
+  }
+  state.page = "search";
+  renderSearchPage(pageRoot, state, searchPageHandlers);
+  renderCompareTray(document.getElementById("compare-tray"), [], {});
+}
 
-  const pinnedObjs = getPinnedOfferObjects();
-  renderCompareTray(document.getElementById("compare-tray"), pinnedObjs, {
-    onOpenCompareModal: () =>
-      renderSideCompareModal(document.getElementById("modal-root"), pinnedObjs, currency, () => {
-        document.getElementById("modal-root").innerHTML = "";
-      }),
-    onClearPins: () => {
-      state.pinnedOfferIds = [];
-      renderResults();
-    },
-  });
+function renderApp() {
+  renderAuthHeader(document.getElementById("auth-controls"), state, authHandlers);
+  renderStepNav();
+  renderCurrentPage();
 }
 
 async function runComparison() {
-  if (!state.products.length || !state.selectedSites.length) return;
+  if (!state.products.length) {
+    showToast("Enter at least one product first.", "warning");
+    navigate("search");
+    return;
+  }
+  if (!state.selectedSites.length) {
+    showToast("Select at least one website.", "warning");
+    navigate("sites");
+    return;
+  }
+
   state.isComparing = true;
-  renderControlPanels();
+  renderCurrentPage();
   try {
     const resp = await apiFetch("/api/compare", {
       method: "POST",
@@ -417,12 +536,12 @@ async function runComparison() {
     state.activeProductIdx = 0;
     state.tableSiteFilter = "all";
     state.pinnedOfferIds = [];
-    renderResults();
-  } catch (err) {
-    showToast(err.message, "danger");
-  } finally {
     state.isComparing = false;
-    renderControlPanels();
+    navigate("results");
+  } catch (err) {
+    state.isComparing = false;
+    renderCurrentPage();
+    showToast(err.message, "danger");
   }
 }
 
@@ -441,61 +560,72 @@ function scheduleRescore() {
         }),
       });
       state.comparison = updated;
-      renderResults();
+      renderResultsOnlyBody();
     } catch (err) {
       showToast(err.message, "danger");
     }
-  }, 140);
+  }, 130);
+}
+
+function openAddCustomQuoteFlow() {
+  openCustomOfferModal(document.getElementById("modal-root"), state, {
+    onSavedCustomOffer: (queryName, siteId) => {
+      if (!state.selectedSites.includes(siteId)) state.selectedSites.push(siteId);
+      if (!state.products.some((p) => p.name.toLowerCase() === queryName.toLowerCase())) {
+        state.products.push({ name: queryName, variant: "", quantity: 1, max_budget: null });
+      }
+      runComparison();
+    },
+  });
 }
 
 async function refreshStatusAndSites() {
-  const [health, sitesData, sugData] = await Promise.all([
+  const [health, authMe, sitesData, sugData] = await Promise.all([
     apiFetch("/api/health"),
+    apiFetch("/api/auth/me"),
     apiFetch("/api/sites"),
     apiFetch("/api/catalog/suggestions"),
   ]);
+  state.auth = authMe;
   state.sites = sitesData.sites;
   state.sampleBaskets = sugData.sample_baskets || [];
   state.capabilities = health.capabilities || {};
-  state.currency = (health.settings && health.settings.currency) || "INR";
+  state.currency =
+    (authMe.preferences && authMe.preferences.currency) ||
+    (health.settings && health.settings.currency) ||
+    "INR";
 
-  const badge = document.getElementById("mode-badge");
-  if (state.capabilities.live_api) {
-    badge.textContent = "Live API + Demo + Custom";
-    badge.className = "pill pill-success";
-  } else {
-    badge.textContent = "Demo + Custom Ready";
-    badge.className = "pill pill-info";
+  if (
+    authMe.preferences &&
+    authMe.preferences.location &&
+    (authMe.preferences.location.city || authMe.preferences.location.pincode)
+  ) {
+    state.location = authMe.preferences.location;
+  }
+
+  const validIds = new Set(state.sites.map((s) => s.id));
+  state.selectedSites = state.selectedSites.filter((id) => validIds.has(id));
+  if (!state.selectedSites.length) {
+    state.selectedSites = ["flipkart", "amazon_in", "croma", "reliance_digital", "vijay_sales"];
   }
 }
 
 async function init() {
-  // Restore theme
-  const savedTheme = localStorage.getItem("dealscope_theme") || "light";
+  const savedTheme = localStorage.getItem("shopeasy_theme") || "light";
   document.documentElement.setAttribute("data-theme", savedTheme);
-  document.getElementById("btn-toggle-theme").textContent =
-    savedTheme === "dark" ? "Light Mode" : "Dark Mode";
+  document.getElementById("btn-toggle-theme").textContent = savedTheme === "dark" ? "Light" : "Dark";
 
   document.getElementById("btn-toggle-theme").addEventListener("click", () => {
     const current = document.documentElement.getAttribute("data-theme");
     const next = current === "dark" ? "light" : "dark";
     document.documentElement.setAttribute("data-theme", next);
-    localStorage.setItem("dealscope_theme", next);
-    document.getElementById("btn-toggle-theme").textContent =
-      next === "dark" ? "Light Mode" : "Dark Mode";
+    localStorage.setItem("shopeasy_theme", next);
+    document.getElementById("btn-toggle-theme").textContent = next === "dark" ? "Light" : "Dark";
   });
 
-  document.getElementById("btn-open-custom-offer").addEventListener("click", () => {
-    openCustomOfferModal(document.getElementById("modal-root"), state, {
-      onSavedCustomOffer: (queryName, siteId) => {
-        if (!state.selectedSites.includes(siteId)) state.selectedSites.push(siteId);
-        if (!state.products.some((p) => p.name.toLowerCase() === queryName.toLowerCase())) {
-          state.products.push({ name: queryName, variant: "", quantity: 1, max_budget: null });
-        }
-        renderControlPanels();
-        runComparison();
-      },
-    });
+  document.getElementById("brand-home-link").addEventListener("click", (e) => {
+    e.preventDefault();
+    navigate("search");
   });
 
   document.getElementById("btn-open-saved").addEventListener("click", () => {
@@ -505,19 +635,17 @@ async function init() {
         state.selectedSites = saved.selected_sites;
         if (saved.location) state.location = saved.location;
         if (saved.weights) state.weights = saved.weights;
-        renderControlPanels();
         runComparison();
       },
       onLoadHistory: (payload) => {
         state.comparison = payload;
         if (payload.location) state.location = payload.location;
         if (payload.weights) state.weights = payload.weights;
-        if (payload.filters) state.filters = payload.filters;
+        if (payload.filters) state.filters = { ...defaultFilters(), ...payload.filters };
         state.products = payload.products.map((p) => p.query);
         state.selectedSites = payload.selected_sites;
         state.activeProductIdx = 0;
-        renderControlPanels();
-        renderResults();
+        navigate("results");
       },
     });
   });
@@ -526,27 +654,38 @@ async function init() {
     openSettingsModal(document.getElementById("modal-root"), {
       onSettingsUpdated: async () => {
         await refreshStatusAndSites();
-        if (state.comparison) runComparison();
+        renderApp();
+        if (state.comparison && state.page === "results") runComparison();
       },
     });
   });
 
-  document.getElementById("btn-export-csv").addEventListener("click", () => {
-    if (!state.comparison) return;
-    window.open(`/api/export/${state.comparison.comparison_id}?format=csv`, "_blank");
+  window.addEventListener("hashchange", () => {
+    const h = window.location.hash.replace(/^#\/?/, "");
+    if (h === "sites" && state.products.length) {
+      state.page = "sites";
+      renderApp();
+    } else if (h === "results" && state.comparison) {
+      state.page = "results";
+      renderApp();
+    } else {
+      state.page = "search";
+      renderApp();
+    }
   });
 
-  document.getElementById("btn-export-json").addEventListener("click", () => {
-    if (!state.comparison) return;
-    window.open(`/api/export/${state.comparison.comparison_id}?format=json`, "_blank");
-  });
+  const urlParams = new URLSearchParams(window.location.search);
+  const authError = urlParams.get("auth_error");
+  if (authError) {
+    showToast(`Google sign-in returned error: ${authError}`, "danger");
+    window.history.replaceState({}, document.title, window.location.pathname);
+  }
 
   try {
     await refreshStatusAndSites();
-    renderControlPanels();
-    renderResults();
+    renderApp();
   } catch (err) {
-    showToast(`Failed to initialize app: ${err.message}`, "danger");
+    showToast(`Failed to initialize ShopEasy: ${err.message}`, "danger");
   }
 }
 

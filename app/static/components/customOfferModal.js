@@ -23,7 +23,7 @@ export function openCustomOfferModal(modalRoot, state, handlers) {
         <div id="co-url-status"></div>
 
         <form id="custom-offer-form" style="display:flex;flex-direction:column;gap:10px;">
-          <div class="form-grid-2">
+          <div class="form-grid-3">
             <div>
               <label class="field-label" for="co-query">Matches Product Query *</label>
               <input id="co-query" class="input" type="text" required value="${escapeHtml(
@@ -35,6 +35,10 @@ export function openCustomOfferModal(modalRoot, state, handlers) {
               <input id="co-title" class="input" type="text" required value="${escapeHtml(
                 defaultProduct
               )}" placeholder="Listing title on site" />
+            </div>
+            <div>
+              <label class="field-label" for="co-brand">Brand</label>
+              <input id="co-brand" class="input" type="text" placeholder="e.g. Sony, Apple" />
             </div>
           </div>
 
@@ -163,6 +167,7 @@ export function openCustomOfferModal(modalRoot, state, handlers) {
           modalRoot.querySelector("#co-query").value = res.product_title;
         }
       }
+      if (res.brand) modalRoot.querySelector("#co-brand").value = res.brand;
       if (res.listed_price) modalRoot.querySelector("#co-price").value = res.listed_price;
       if (res.dealer_name) modalRoot.querySelector("#co-dealer").value = res.dealer_name;
       if (res.product_rating) modalRoot.querySelector("#co-prod-rating").value = res.product_rating;
@@ -193,6 +198,7 @@ export function openCustomOfferModal(modalRoot, state, handlers) {
     const payload = {
       product_query: modalRoot.querySelector("#co-query").value.trim(),
       product_title: modalRoot.querySelector("#co-title").value.trim(),
+      brand: modalRoot.querySelector("#co-brand").value.trim(),
       site_id: modalRoot.querySelector("#co-site").value,
       dealer_name: modalRoot.querySelector("#co-dealer").value.trim(),
       fulfillment_tier: tier,

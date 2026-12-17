@@ -151,14 +151,44 @@ export async function openSettingsModal(modalRoot, handlers) {
                   : "Enter SerpAPI key to fetch live merchant listings"
               }" />
               <p class="small muted" style="margin:4px 0 0;">
-                Stored locally in SQLite. Without a key, DealScope uses the built-in multi-dealer catalog, public URL metadata, and your custom dealer quotes.
+                Stored locally in SQLite. Without a key, ShopEasy uses the built-in multi-dealer catalog, public URL metadata, and your custom dealer quotes.
               </p>
             </div>
 
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
               ${
                 s.has_serpapi_key
-                  ? `<button id="btn-clear-serp" class="btn btn-danger-ghost" type="button">Remove Saved API Key</button>`
+                  ? `<button id="btn-clear-serp" class="btn btn-danger-ghost" type="button">Remove SerpAPI Key</button>`
+                  : `<span></span>`
+              }
+            </div>
+
+            <div class="divider"></div>
+            <h3 style="margin:0;font-size:14px;">Google Sign-In (OAuth 2.0 Credentials)</h3>
+            <p class="small muted" style="margin:0;">
+              Callback URL: <code>${escapeHtml(window.location.origin)}/api/auth/google/callback</code>
+            </p>
+            <div class="form-grid-2">
+              <div>
+                <label class="field-label" for="set-google-client-id">Google Client ID</label>
+                <input id="set-google-client-id" class="input" type="text" value="${escapeHtml(
+                  s.google_client_id || ""
+                )}" placeholder="xxxx.apps.googleusercontent.com" />
+              </div>
+              <div>
+                <label class="field-label" for="set-google-client-secret">Google Client Secret</label>
+                <input id="set-google-client-secret" class="input" type="password" placeholder="${
+                  s.google_oauth_configured
+                    ? `Saved (${escapeHtml(s.google_client_secret_masked)})`
+                    : "GOCSPX-..."
+                }" />
+              </div>
+            </div>
+
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+              ${
+                s.google_gis_configured
+                  ? `<button id="btn-clear-google" class="btn btn-danger-ghost" type="button">Clear Google OAuth</button>`
                   : `<span></span>`
               }
               <button class="btn btn-primary" type="submit">Save Settings</button>
@@ -215,12 +245,29 @@ export async function openSettingsModal(modalRoot, handlers) {
       });
     }
 
+    const clearGoogleBtn = modalRoot.querySelector("#btn-clear-google");
+    if (clearGoogleBtn) {
+      clearGoogleBtn.addEventListener("click", async () => {
+        await apiFetch("/api/settings", {
+          method: "POST",
+          body: JSON.stringify({ clear_google_oauth: true }),
+        });
+        showToast("Google OAuth credentials removed.", "info");
+        handlers.onSettingsUpdated();
+        openSettingsModal(modalRoot, handlers);
+      });
+    }
+
     modalRoot.querySelector("#settings-form").addEventListener("submit", async (e) => {
       e.preventDefault();
       const currency = modalRoot.querySelector("#set-currency").value;
       const serpapi_key = modalRoot.querySelector("#set-serpapi").value.trim();
+      const google_client_id = modalRoot.querySelector("#set-google-client-id").value.trim();
+      const google_client_secret = modalRoot.querySelector("#set-google-client-secret").value.trim();
       const payload = { currency };
       if (serpapi_key) payload.serpapi_key = serpapi_key;
+      if (google_client_id) payload.google_client_id = google_client_id;
+      if (google_client_secret) payload.google_client_secret = google_client_secret;
       await apiFetch("/api/settings", {
         method: "POST",
         body: JSON.stringify(payload),

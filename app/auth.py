@@ -15,7 +15,7 @@ from aiohttp import web
 from app.db import Database
 from app.models import UserProfile
 
-SESSION_COOKIE_NAME = "dealscope_session"
+SESSION_COOKIE_NAME = "shopeasy_session"
 _GOOGLE_AUTH_ENDPOINT = "https://accounts.google.com/o/oauth2/v2/auth"
 _GOOGLE_TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token"
 _GOOGLE_TOKENINFO_ENDPOINT = "https://oauth2.googleapis.com/tokeninfo"

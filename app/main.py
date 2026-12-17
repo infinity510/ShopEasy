@@ -1,4 +1,4 @@
-"""aiohttp REST API and static web server for DealScope."""
+"""aiohttp REST API and static web server for ShopEasy."""
 
 from __future__ import annotations
 

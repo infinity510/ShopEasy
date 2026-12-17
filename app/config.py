@@ -9,7 +9,7 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 DATA_DIR = Path(os.environ.get("COMPARISON_DATA_DIR", BASE_DIR / "data"))
 DB_PATH = Path(os.environ.get("COMPARISON_DB_PATH", DATA_DIR / "app.db"))
 
-APP_NAME = "DealScope — Multi-Site & Dealer Comparison"
+APP_NAME = "ShopEasy — Multi-Site & Dealer Comparison"
 HOST = os.environ.get("APP_HOST", "127.0.0.1")
 PORT = int(os.environ.get("APP_PORT", "8765"))
 

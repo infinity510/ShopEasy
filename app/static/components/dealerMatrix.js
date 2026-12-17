@@ -189,10 +189,12 @@ export function renderDealerMatrix(container, productComp, state, handlers) {
                     <td>
                       <div style="font-weight:700;">${escapeHtml(o.site_name)}</div>
                       <div style="font-weight:600;margin-top:2px;">${escapeHtml(o.dealer_name)}</div>
-                      <div style="margin-top:4px;">
+                      <div style="margin-top:4px;display:flex;gap:4px;flex-wrap:wrap;">
                         <span class="pill pill-neutral">${escapeHtml(o.fulfillment_badge)}</span>
+                        ${o.brand ? `<span class="pill pill-info">${escapeHtml(o.brand)}</span>` : ""}
                       </div>
-                      ${o.notes ? `<div class="small muted" style="margin-top:4px;">${escapeHtml(o.notes)}</div>` : ""}
+                      <div class="small muted" style="margin-top:4px;">${escapeHtml(o.product_title)}</div>
+                      ${o.notes ? `<div class="small muted" style="margin-top:2px;">${escapeHtml(o.notes)}</div>` : ""}
                     </td>
 
                     <td>
