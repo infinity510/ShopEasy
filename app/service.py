@@ -62,6 +62,7 @@ class ComparisonService:
 
             seen_ids: set[str] = set()
             merged_offers: list[DealerOffer] = []
+            suggested_sites: list[str] = []
             matched_title = query.name
             demo_warnings: list[str] = []
             other_warnings: list[str] = []
@@ -69,8 +70,11 @@ class ComparisonService:
             for res in results:
                 if res.offers:
                     sources_used.add(res.source_name)
-                if res.source_name == "demo" and res.offers:
+                if res.source_name == "demo" and (res.offers or res.suggested_sites):
                     matched_title = res.matched_title or matched_title
+                for sid in res.suggested_sites:
+                    if sid not in suggested_sites:
+                        suggested_sites.append(sid)
                 for offer in res.offers:
                     if offer.id not in seen_ids:
                         seen_ids.add(offer.id)
@@ -95,6 +99,7 @@ class ComparisonService:
                 filters=req.filters,
                 warnings=effective_warnings,
                 location=req.location,
+                suggested_sites=suggested_sites,
             )
 
         comparisons = list(await asyncio.gather(*(_evaluate_query(q) for q in req.products)))
@@ -157,6 +162,7 @@ class ComparisonService:
                     filters=filters,
                     warnings=[],
                     location=active_location,
+                    suggested_sites=prod.suggested_sites,
                 )
             )
 

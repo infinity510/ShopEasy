@@ -14,6 +14,7 @@ class MarketplaceInfo(BaseModel):
     name: str
     domain: str
     color: str = "#64748b"
+    category: str = "Marketplace"
     is_custom: bool = False
     supports_demo: bool = True
     supports_url_metadata: bool = True
@@ -163,6 +164,7 @@ class ProductComparison(BaseModel):
     offers: list[ScoredOffer] = Field(default_factory=list)
     available_brands: list[str] = Field(default_factory=list)
     price_range: dict[str, float] = Field(default_factory=dict)
+    suggested_sites: list[str] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
 
 
@@ -266,6 +268,21 @@ class SettingsUpdate(BaseModel):
     google_client_id: Optional[str] = None
     google_client_secret: Optional[str] = None
     clear_google_oauth: bool = False
+    gemini_api_key: Optional[str] = None
+    groq_api_key: Optional[str] = None
+    ollama_model: Optional[str] = None
+    clear_llm_keys: bool = False
+
+
+class ChatMessage(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str = Field(..., min_length=1, max_length=2000)
+
+
+class ChatRequest(BaseModel):
+    message: str = Field(..., min_length=1, max_length=1500)
+    comparison_id: Optional[str] = None
+    history: list[ChatMessage] = Field(default_factory=list)
 
 
 class UserProfile(BaseModel):

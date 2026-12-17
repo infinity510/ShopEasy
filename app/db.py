@@ -326,6 +326,7 @@ class Database:
                     name=row["name"],
                     domain=row["domain"],
                     color=row["color"],
+                    category="Custom",
                     is_custom=True,
                     supports_demo=False,
                     supports_url_metadata=True,
@@ -359,6 +360,7 @@ class Database:
             name=name.strip(),
             domain=clean_domain,
             color=color,
+            category="Custom",
             is_custom=True,
             supports_demo=False,
             supports_url_metadata=True,
@@ -508,6 +510,24 @@ class Database:
         )
         return client_id.strip(), client_secret.strip()
 
+    def get_llm_config(self) -> dict[str, str]:
+        gemini_key = (
+            self.get_setting("gemini_api_key") or os.environ.get("GEMINI_API_KEY", "")
+        ).strip()
+        groq_key = (self.get_setting("groq_api_key") or os.environ.get("GROQ_API_KEY", "")).strip()
+        ollama_url = (
+            self.get_setting("ollama_url") or os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434")
+        ).strip()
+        ollama_model = (
+            self.get_setting("ollama_model") or os.environ.get("OLLAMA_MODEL", "")
+        ).strip()
+        return {
+            "gemini_api_key": gemini_key,
+            "groq_api_key": groq_key,
+            "ollama_url": ollama_url,
+            "ollama_model": ollama_model,
+        }
+
     def get_public_settings(self) -> dict[str, Any]:
         key = self.get_serpapi_key()
         masked = f"••••{key[-4:]}" if len(key) >= 4 else ("••••" if key else "")
@@ -517,6 +537,9 @@ class Database:
             if len(google_secret) >= 4
             else ("••••" if google_secret else "")
         )
+        llm = self.get_llm_config()
+        gk = llm["gemini_api_key"]
+        qk = llm["groq_api_key"]
         return {
             "currency": self.get_setting("currency", DEFAULT_CURRENCY),
             "has_serpapi_key": bool(key),
@@ -525,6 +548,11 @@ class Database:
             "google_gis_configured": bool(google_id),
             "google_client_id": google_id,
             "google_client_secret_masked": masked_secret,
+            "has_gemini_key": bool(gk),
+            "gemini_key_masked": f"••••{gk[-4:]}" if len(gk) >= 4 else ("••••" if gk else ""),
+            "has_groq_key": bool(qk),
+            "groq_key_masked": f"••••{qk[-4:]}" if len(qk) >= 4 else ("••••" if qk else ""),
+            "ollama_model": llm["ollama_model"],
         }
 
     # --- Comparison History ---

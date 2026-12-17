@@ -40,6 +40,10 @@ def _default_serviceability(spec: _OfferSpec, category: str) -> tuple[list[str],
         return list(spec.serviceable_zones), list(spec.serviceable_regions)
     if spec.site_id == "vijay_sales":
         return ["metro", "tier2"], ["west", "north", "hyderabad"]
+    if spec.site_id == "zepto":
+        return ["metro"], []
+    if spec.site_id in ("blinkit", "swiggy_instamart", "bigbasket"):
+        return ["metro", "tier2"], []
     if spec.tier == "third_party":
         return ["metro"], []
     if spec.site_id in ("croma", "reliance_digital", "tata_cliq", "jiomart"):
@@ -63,12 +67,20 @@ class _CatalogProduct:
 _SITE_DOMAINS = {
     "flipkart": "https://www.flipkart.com/search?q=",
     "amazon_in": "https://www.amazon.in/s?k=",
+    "zepto": "https://www.zeptonow.com/search?query=",
+    "blinkit": "https://blinkit.com/s/?q=",
+    "swiggy_instamart": "https://www.swiggy.com/instamart/search?custom_back=true&query=",
+    "bigbasket": "https://www.bigbasket.com/ps/?q=",
     "croma": "https://www.croma.com/searchB?q=",
     "reliance_digital": "https://www.reliancedigital.in/search?q=",
     "tata_cliq": "https://www.tatacliq.com/search/?searchCategory=all&text=",
     "vijay_sales": "https://www.vijaysales.com/search/",
     "jiomart": "https://www.jiomart.com/search/",
     "meesho": "https://www.meesho.com/search?q=",
+    "snapdeal": "https://www.snapdeal.com/search?keyword=",
+    "myntra": "https://www.myntra.com/",
+    "ajio": "https://www.ajio.com/search/?text=",
+    "nykaa": "https://www.nykaa.com/search/result/?q=",
 }
 
 _CATALOG: list[_CatalogProduct] = [
@@ -90,6 +102,8 @@ _CATALOG: list[_CatalogProduct] = [
             _OfferSpec("vijay_sales", "Vijay Sales Authorized", "brand_official", "Brand Authorized", 76990, 0, 4000, "₹4,000 HDFC Card Offer", 4.7, 890, 4.6, 9800, 2, 7, 12),
             _OfferSpec("tata_cliq", "Tata CLiQ Luxury Tech", "verified_seller", "Tata Verified", 78400, 0, 3000, "₹3,000 NeuCard Off", 4.6, 540, 4.4, 6200, 3, 7, 12),
             _OfferSpec("jiomart", "Reliance JioMart Electronics", "verified_seller", "JioMart Verified", 77490, 0, 3000, "₹3,000 Bank Instant", 4.5, 420, 4.2, 4100, 3, 7, 12),
+            _OfferSpec("blinkit", "Blinkit Express Electronics", "platform_assured", "15-Min Delivery", 77900, 29, 3000, "₹3,000 HDFC Card", 4.7, 940, 4.6, 15200, 0, 7, 12, notes="Delivered in ~15 mins via local dark store"),
+            _OfferSpec("zepto", "Zepto SuperSaver Tech", "platform_assured", "10-Min Delivery", 78400, 25, 3000, "₹3,000 ICICI Card", 4.6, 610, 4.5, 11800, 0, 7, 12, notes="Delivered in ~12 mins in metro zones"),
         ],
     ),
     _CatalogProduct(
@@ -159,6 +173,8 @@ _CATALOG: list[_CatalogProduct] = [
             _OfferSpec("reliance_digital", "Reliance Retail Direct", "brand_official", "Sony Authorized", 26490, 0, 2500, "₹2,500 HDFC Card", 4.6, 780, 4.5, 14200, 2, 7, 12),
             _OfferSpec("tata_cliq", "Tata CLiQ Audio", "verified_seller", "Tata Verified", 25490, 0, 1500, "₹1,500 NeuCard", 4.5, 430, 4.4, 6200, 3, 7, 12),
             _OfferSpec("vijay_sales", "Vijay Sales Authorized", "brand_official", "Sony Authorized", 24990, 0, 1500, "₹1,500 Bank Offer", 4.6, 390, 4.6, 9800, 2, 7, 12),
+            _OfferSpec("zepto", "Zepto Electronics Hub", "platform_assured", "10-Min Delivery", 25490, 25, 1500, "₹1,500 Axis Card", 4.6, 340, 4.5, 11800, 0, 7, 12),
+            _OfferSpec("swiggy_instamart", "Instamart Tech Store", "platform_assured", "20-Min Delivery", 25990, 19, 1500, "₹1,500 Swiggy HDFC", 4.5, 290, 4.4, 9600, 0, 7, 12),
         ],
     ),
     _CatalogProduct(
@@ -188,6 +204,9 @@ _CATALOG: list[_CatalogProduct] = [
             _OfferSpec("amazon_in", "Appario Retail Private Ltd", "platform_assured", "Amazon Prime", 19900, 0, 1500, "₹1,500 ICICI Credit", 4.7, 19400, 4.8, 112000, 1, 7, 12),
             _OfferSpec("croma", "Croma Official Store", "brand_official", "Apple Authorized", 21900, 0, 2000, "₹2,000 ICICI Instant", 4.8, 1650, 4.8, 19500, 1, 7, 12),
             _OfferSpec("reliance_digital", "Reliance Retail Direct", "brand_official", "Apple Authorized", 21490, 0, 1500, "₹1,500 SBI Card", 4.7, 920, 4.5, 14200, 2, 7, 12),
+            _OfferSpec("blinkit", "Blinkit Apple Hub", "platform_assured", "15-Min Delivery", 20900, 29, 1500, "₹1,500 ICICI Credit", 4.7, 1240, 4.6, 15200, 0, 7, 12),
+            _OfferSpec("zepto", "Zepto Tech Pod", "platform_assured", "10-Min Delivery", 20490, 25, 1000, "₹1,000 Zepto Pass", 4.7, 890, 4.5, 11800, 0, 7, 12),
+            _OfferSpec("swiggy_instamart", "Instamart Digital", "platform_assured", "20-Min Delivery", 21290, 19, 1200, "₹1,200 Swiggy HDFC", 4.6, 540, 4.4, 9600, 0, 7, 12),
             _OfferSpec("meesho", "GadgetBazaar Value", "third_party", "3P Seller", 16990, 99, 0, "", 3.4, 28, 3.3, 95, 6, 3, 0, notes="Seller warranty only — verify authenticity"),
         ],
     ),
@@ -205,6 +224,8 @@ _CATALOG: list[_CatalogProduct] = [
             _OfferSpec("flipkart", "PCWorld Tech", "verified_seller", "Verified Seller", 8199, 80, 0, "", 4.6, 4820, 4.1, 1400, 4, 7, 12),
             _OfferSpec("croma", "Croma Official Store", "brand_official", "Logitech Authorized", 9299, 0, 500, "₹500 Bank Offer", 4.7, 610, 4.8, 19500, 2, 7, 12),
             _OfferSpec("tata_cliq", "Tata CLiQ Tech", "verified_seller", "Tata Verified", 9199, 0, 450, "₹450 NeuCard", 4.5, 290, 4.4, 6200, 3, 7, 12),
+            _OfferSpec("blinkit", "Blinkit Work Essentials", "platform_assured", "15-Min Delivery", 8995, 25, 400, "₹400 Bank Offer", 4.7, 460, 4.6, 15200, 0, 7, 12),
+            _OfferSpec("zepto", "Zepto Gadgets", "platform_assured", "10-Min Delivery", 8895, 25, 350, "₹350 ICICI Card", 4.6, 310, 4.5, 11800, 0, 7, 12),
         ],
     ),
     _CatalogProduct(
@@ -249,6 +270,10 @@ _CATALOG: list[_CatalogProduct] = [
             _OfferSpec("flipkart", "SuperComNet", "platform_assured", "Flipkart Assured", 7299, 0, 365, "5% Flipkart Axis", 4.5, 17600, 4.7, 94000, 2, 7, 24),
             _OfferSpec("jiomart", "Reliance JioMart Home", "verified_seller", "JioMart Verified", 7199, 0, 300, "₹300 Bank Offer", 4.4, 1840, 4.2, 4100, 3, 7, 24),
             _OfferSpec("croma", "Croma Official Store", "brand_official", "Philips Authorized", 7999, 0, 600, "₹600 ICICI Card", 4.6, 920, 4.8, 19500, 1, 7, 24),
+            _OfferSpec("blinkit", "Blinkit Kitchen Express", "platform_assured", "15-Min Delivery", 7399, 25, 300, "₹300 Bank Offer", 4.5, 1420, 4.6, 15200, 0, 7, 24),
+            _OfferSpec("bigbasket", "BBNow Appliances", "platform_assured", "BBNow 20-Min", 7449, 0, 350, "₹350 Tata Neu", 4.5, 980, 4.5, 22400, 0, 7, 24),
+            _OfferSpec("swiggy_instamart", "Instamart Kitchen", "platform_assured", "20-Min Delivery", 7499, 19, 300, "₹300 Swiggy HDFC", 4.4, 680, 4.4, 9600, 0, 7, 24),
+            _OfferSpec("snapdeal", "Snapdeal Home Hub", "verified_seller", "Verified Seller", 6999, 49, 0, "", 4.2, 410, 4.0, 3200, 4, 7, 24),
             _OfferSpec("meesho", "KitchenKraft India", "third_party", "3P Seller", 6699, 70, 0, "", 3.8, 72, 3.6, 210, 6, 5, 12),
         ],
     ),
@@ -310,6 +335,281 @@ _CATALOG: list[_CatalogProduct] = [
             _OfferSpec("reliance_digital", "Reliance Retail Direct", "brand_official", "HP Authorized", 94490, 0, 5000, "₹5,000 HDFC Card", 4.5, 290, 4.5, 14200, 2, 7, 12),
         ],
     ),
+    _CatalogProduct(
+        key="apple_20w_adapter",
+        title="Apple 20W USB-C Power Adapter (Original)",
+        brand="Apple",
+        category="Accessories",
+        aliases=["apple 20w charger", "apple 20w adapter", "iphone charger", "usb c adapter"],
+        mrp=1900,
+        offers=[
+            _OfferSpec("zepto", "Zepto Apple Express", "platform_assured", "10-Min Delivery", 1599, 15, 0, "", 4.7, 3420, 4.6, 11800, 0, 7, 12),
+            _OfferSpec("blinkit", "Blinkit Tech Store", "platform_assured", "15-Min Delivery", 1549, 19, 0, "", 4.7, 4890, 4.6, 15200, 0, 7, 12),
+            _OfferSpec("swiggy_instamart", "Instamart Digital", "platform_assured", "20-Min Delivery", 1649, 15, 100, "₹100 Swiggy HDFC", 4.6, 2140, 4.5, 9600, 0, 7, 12),
+            _OfferSpec("bigbasket", "BBNow Electronics", "platform_assured", "BBNow 20-Min", 1629, 0, 0, "", 4.6, 1120, 4.5, 22400, 0, 7, 12),
+            _OfferSpec("amazon_in", "Appario Retail Private Ltd", "platform_assured", "Amazon Prime", 1599, 0, 0, "", 4.6, 64200, 4.8, 112000, 1, 7, 12),
+            _OfferSpec("flipkart", "SuperComNet", "platform_assured", "Flipkart Assured", 1599, 0, 80, "5% Flipkart Axis", 4.6, 42100, 4.7, 94000, 2, 7, 12),
+            _OfferSpec("croma", "Croma Official Store", "brand_official", "Apple Authorized", 1699, 0, 0, "", 4.8, 1840, 4.8, 19500, 1, 7, 12),
+            _OfferSpec("snapdeal", "MobileAccessoriesHub", "third_party", "3P Seller", 999, 40, 0, "", 3.3, 45, 3.4, 180, 5, 3, 0, notes="Verify OEM serial code"),
+        ],
+    ),
+    _CatalogProduct(
+        key="nike_air_force_1",
+        title="Nike Air Force 1 '07 Men's Sneakers (White)",
+        brand="Nike",
+        category="Fashion",
+        aliases=["nike air force 1", "nike sneakers", "nike shoes", "air force 1"],
+        mrp=7495,
+        offers=[
+            _OfferSpec("myntra", "Nike India Official", "brand_official", "Myntra M-Express", 7195, 0, 700, "₹700 Myntra Kotak", 4.7, 8940, 4.8, 41200, 1, 14, 6),
+            _OfferSpec("ajio", "Ajio Luxe / Reliance Brands", "brand_official", "Ajio Verified", 7295, 0, 750, "₹750 ICICI Instant", 4.6, 4210, 4.6, 26500, 2, 15, 6),
+            _OfferSpec("flipkart", "Nike Official Store", "brand_official", "Flipkart Assured", 7495, 0, 500, "₹500 Flipkart Axis", 4.6, 3120, 4.7, 19800, 2, 10, 6),
+            _OfferSpec("amazon_in", "Cocoblu Retail", "platform_assured", "Amazon Prime", 7395, 0, 500, "₹500 SBI Card", 4.5, 2840, 4.6, 68500, 2, 10, 6),
+            _OfferSpec("tata_cliq", "Tata CLiQ Fashion", "verified_seller", "Tata Verified", 7495, 0, 600, "₹600 NeuCard", 4.6, 890, 4.5, 6200, 3, 14, 6),
+            _OfferSpec("snapdeal", "SportZone Value", "third_party", "3P Seller", 5499, 99, 0, "", 3.6, 64, 3.5, 220, 6, 7, 0),
+        ],
+    ),
+    _CatalogProduct(
+        key="dyson_supersonic",
+        title="Dyson Supersonic Hair Dryer (Iron/Fuchsia)",
+        brand="Dyson",
+        category="Beauty & Personal Care",
+        aliases=["dyson supersonic", "dyson hair dryer", "hair dryer"],
+        mrp=36900,
+        offers=[
+            _OfferSpec("nykaa", "Nykaa Luxe Official", "brand_official", "Nykaa Authentic", 34900, 0, 2500, "₹2,500 HDFC Card", 4.8, 4620, 4.8, 32100, 1, 15, 24),
+            _OfferSpec("amazon_in", "Dyson Technology India", "brand_official", "Dyson Official", 34900, 0, 2000, "₹2,000 ICICI Card", 4.7, 3810, 4.9, 15200, 2, 10, 24),
+            _OfferSpec("croma", "Croma Official Store", "brand_official", "Dyson Authorized", 35900, 0, 3000, "₹3,000 ICICI Instant", 4.8, 720, 4.8, 19500, 1, 10, 24),
+            _OfferSpec("flipkart", "Dyson Official Store", "brand_official", "Dyson Official", 34900, 0, 1750, "5% Flipkart Axis", 4.7, 1940, 4.8, 11400, 2, 10, 24),
+            _OfferSpec("tata_cliq", "Tata CLiQ Palette", "verified_seller", "Tata Verified", 35400, 0, 2000, "₹2,000 NeuCard", 4.7, 510, 4.5, 6200, 3, 10, 24),
+            _OfferSpec("zepto", "Zepto Beauty Luxe", "platform_assured", "15-Min Delivery", 36900, 0, 2000, "₹2,000 HDFC Card", 4.8, 210, 4.6, 11800, 0, 7, 24),
+            _OfferSpec("blinkit", "Blinkit Beauty & Tech", "platform_assured", "15-Min Delivery", 36900, 0, 2000, "₹2,000 ICICI Card", 4.7, 180, 4.6, 15200, 0, 7, 24),
+        ],
+    ),
+    _CatalogProduct(
+        key="india_gate_basmati_rice",
+        title="India Gate Classic Basmati Rice (5 kg)",
+        brand="India Gate",
+        category="Groceries",
+        aliases=["rice", "basmati rice", "india gate rice", "chawal", "white rice", "grocery", "staples"],
+        mrp=1150,
+        offers=[
+            _OfferSpec("bigbasket", "BBNow Staples", "platform_assured", "BBNow 20-Min", 949, 0, 50, "₹50 Tata Neu", 4.6, 28400, 4.7, 45200, 0, 3, 0),
+            _OfferSpec("blinkit", "Blinkit Grocery Hub", "platform_assured", "15-Min Delivery", 965, 19, 0, "", 4.6, 19200, 4.6, 15200, 0, 3, 0),
+            _OfferSpec("zepto", "Zepto Daily Mart", "platform_assured", "10-Min Delivery", 955, 15, 0, "", 4.6, 14300, 4.6, 11800, 0, 3, 0),
+            _OfferSpec("swiggy_instamart", "Instamart Kirana", "platform_assured", "20-Min Delivery", 979, 15, 50, "₹50 Swiggy HDFC", 4.5, 9800, 4.5, 9600, 0, 3, 0),
+            _OfferSpec("jiomart", "JioMart Smart Grocery", "verified_seller", "JioMart Verified", 919, 0, 0, "", 4.5, 11200, 4.3, 18400, 1, 3, 0),
+            _OfferSpec("amazon_in", "More Retail Fresh", "platform_assured", "Amazon Fresh", 939, 0, 45, "5% Amazon Pay", 4.6, 36800, 4.7, 68500, 1, 3, 0),
+            _OfferSpec("flipkart", "SuperComNet Grocery", "platform_assured", "Flipkart Assured", 929, 0, 45, "5% Flipkart Axis", 4.5, 22400, 4.6, 94000, 2, 3, 0),
+        ],
+    ),
+    _CatalogProduct(
+        key="daawat_rozana_rice",
+        title="Daawat Rozana Gold Basmati Rice (5 kg)",
+        brand="Daawat",
+        category="Groceries",
+        aliases=["rice", "basmati rice", "daawat rice", "chawal", "daily rice", "grocery", "staples"],
+        mrp=625,
+        offers=[
+            _OfferSpec("jiomart", "JioMart Smart Grocery", "verified_seller", "JioMart Verified", 469, 0, 0, "", 4.4, 8400, 4.3, 18400, 1, 3, 0),
+            _OfferSpec("bigbasket", "BBNow Staples", "platform_assured", "BBNow 20-Min", 489, 0, 25, "₹25 Tata Neu", 4.5, 15600, 4.7, 45200, 0, 3, 0),
+            _OfferSpec("blinkit", "Blinkit Grocery Hub", "platform_assured", "15-Min Delivery", 499, 19, 0, "", 4.5, 11200, 4.6, 15200, 0, 3, 0),
+            _OfferSpec("zepto", "Zepto Daily Mart", "platform_assured", "10-Min Delivery", 495, 15, 0, "", 4.5, 8900, 4.6, 11800, 0, 3, 0),
+            _OfferSpec("amazon_in", "Etrade Fresh", "platform_assured", "Amazon Prime", 485, 0, 0, "", 4.4, 19400, 4.7, 68000, 1, 3, 0),
+            _OfferSpec("flipkart", "SuperComNet Grocery", "platform_assured", "Flipkart Assured", 479, 0, 0, "", 4.4, 12800, 4.6, 94000, 2, 3, 0),
+        ],
+    ),
+    _CatalogProduct(
+        key="sona_masoori_rice",
+        title="24 Mantra Organic Sona Masoori Rice (5 kg)",
+        brand="24 Mantra",
+        category="Groceries",
+        aliases=["rice", "sona masoori", "organic rice", "chawal", "south indian rice", "grocery"],
+        mrp=595,
+        offers=[
+            _OfferSpec("bigbasket", "BBNow Organic", "brand_official", "Organic Certified", 525, 0, 25, "₹25 Tata Neu", 4.6, 9400, 4.7, 45200, 0, 3, 0),
+            _OfferSpec("zepto", "Zepto Organic", "platform_assured", "10-Min Delivery", 545, 15, 0, "", 4.6, 3200, 4.6, 11800, 0, 3, 0),
+            _OfferSpec("blinkit", "Blinkit Organic", "platform_assured", "15-Min Delivery", 549, 19, 0, "", 4.5, 4100, 4.6, 15200, 0, 3, 0),
+            _OfferSpec("amazon_in", "24 Mantra Official", "brand_official", "Amazon Prime", 535, 0, 0, "", 4.5, 7600, 4.7, 24000, 1, 3, 0),
+            _OfferSpec("flipkart", "OrganicHub India", "verified_seller", "Verified Seller", 515, 30, 0, "", 4.3, 1800, 4.2, 4100, 3, 3, 0),
+        ],
+    ),
+    _CatalogProduct(
+        key="aashirvaad_atta_10kg",
+        title="Aashirvaad Shudh Chakki Whole Wheat Atta (10 kg)",
+        brand="Aashirvaad",
+        category="Groceries",
+        aliases=["atta", "wheat flour", "flour", "aashirvaad atta", "chakki atta", "grocery", "staples"],
+        mrp=560,
+        offers=[
+            _OfferSpec("jiomart", "JioMart Smart Grocery", "verified_seller", "JioMart Verified", 449, 0, 0, "", 4.6, 21400, 4.3, 18400, 1, 3, 0),
+            _OfferSpec("bigbasket", "BBNow Staples", "platform_assured", "BBNow 20-Min", 465, 0, 20, "₹20 Tata Neu", 4.6, 42100, 4.7, 45200, 0, 3, 0),
+            _OfferSpec("blinkit", "Blinkit Grocery Hub", "platform_assured", "15-Min Delivery", 475, 19, 0, "", 4.6, 28900, 4.6, 15200, 0, 3, 0),
+            _OfferSpec("zepto", "Zepto Daily Mart", "platform_assured", "10-Min Delivery", 469, 15, 0, "", 4.6, 19400, 4.6, 11800, 0, 3, 0),
+            _OfferSpec("swiggy_instamart", "Instamart Kirana", "platform_assured", "20-Min Delivery", 479, 15, 25, "₹25 Swiggy HDFC", 4.5, 14200, 4.5, 9600, 0, 3, 0),
+            _OfferSpec("amazon_in", "More Retail Fresh", "platform_assured", "Amazon Fresh", 459, 0, 0, "", 4.6, 54000, 4.7, 68500, 1, 3, 0),
+            _OfferSpec("flipkart", "SuperComNet Grocery", "platform_assured", "Flipkart Assured", 455, 0, 0, "", 4.5, 31200, 4.6, 94000, 2, 3, 0),
+        ],
+    ),
+    _CatalogProduct(
+        key="fortune_sunflower_oil",
+        title="Fortune Sunlite Refined Sunflower Oil (5 L Jar)",
+        brand="Fortune",
+        category="Groceries",
+        aliases=["oil", "cooking oil", "sunflower oil", "fortune oil", "refined oil", "grocery", "staples"],
+        mrp=875,
+        offers=[
+            _OfferSpec("jiomart", "JioMart Smart Grocery", "verified_seller", "JioMart Verified", 679, 0, 0, "", 4.5, 14200, 4.3, 18400, 1, 3, 0),
+            _OfferSpec("bigbasket", "BBNow Staples", "platform_assured", "BBNow 20-Min", 699, 0, 35, "₹35 Tata Neu", 4.5, 26400, 4.7, 45200, 0, 3, 0),
+            _OfferSpec("blinkit", "Blinkit Grocery Hub", "platform_assured", "15-Min Delivery", 715, 19, 0, "", 4.5, 16800, 4.6, 15200, 0, 3, 0),
+            _OfferSpec("zepto", "Zepto Daily Mart", "platform_assured", "10-Min Delivery", 709, 15, 0, "", 4.5, 11400, 4.6, 11800, 0, 3, 0),
+            _OfferSpec("amazon_in", "Etrade Fresh", "platform_assured", "Amazon Prime", 695, 0, 0, "", 4.5, 38100, 4.7, 68000, 1, 3, 0),
+            _OfferSpec("flipkart", "SuperComNet Grocery", "platform_assured", "Flipkart Assured", 689, 0, 0, "", 4.5, 21900, 4.6, 94000, 2, 3, 0),
+        ],
+    ),
+    _CatalogProduct(
+        key="tata_sampann_toor_dal",
+        title="Tata Sampann Unpolished Toor Dal / Arhar Dal (1 kg)",
+        brand="Tata Sampann",
+        category="Groceries",
+        aliases=["dal", "toor dal", "arhar dal", "pulses", "lentils", "grocery", "staples"],
+        mrp=235,
+        offers=[
+            _OfferSpec("bigbasket", "BBNow Staples", "brand_official", "Tata Official", 195, 0, 10, "₹10 Tata Neu", 4.6, 18400, 4.7, 45200, 0, 3, 0),
+            _OfferSpec("zepto", "Zepto Daily Mart", "platform_assured", "10-Min Delivery", 199, 15, 0, "", 4.6, 9200, 4.6, 11800, 0, 3, 0),
+            _OfferSpec("blinkit", "Blinkit Grocery Hub", "platform_assured", "15-Min Delivery", 202, 19, 0, "", 4.5, 11400, 4.6, 15200, 0, 3, 0),
+            _OfferSpec("swiggy_instamart", "Instamart Kirana", "platform_assured", "20-Min Delivery", 205, 15, 0, "", 4.5, 6800, 4.5, 9600, 0, 3, 0),
+            _OfferSpec("amazon_in", "More Retail Fresh", "platform_assured", "Amazon Fresh", 192, 0, 0, "", 4.5, 24100, 4.7, 68500, 1, 3, 0),
+            _OfferSpec("flipkart", "SuperComNet Grocery", "platform_assured", "Flipkart Assured", 189, 0, 0, "", 4.5, 14900, 4.6, 94000, 2, 3, 0),
+        ],
+    ),
+    _CatalogProduct(
+        key="amul_taaza_milk",
+        title="Amul Taaza Toned Milk (1 L Tetra Pack)",
+        brand="Amul",
+        category="Groceries",
+        aliases=["milk", "amul milk", "toned milk", "dairy", "grocery"],
+        mrp=74,
+        offers=[
+            _OfferSpec("zepto", "Zepto Dairy", "platform_assured", "10-Min Delivery", 72, 0, 0, "", 4.7, 34200, 4.6, 11800, 0, 1, 0),
+            _OfferSpec("blinkit", "Blinkit Dairy", "platform_assured", "15-Min Delivery", 72, 0, 0, "", 4.7, 41200, 4.6, 15200, 0, 1, 0),
+            _OfferSpec("swiggy_instamart", "Instamart Dairy", "platform_assured", "20-Min Delivery", 74, 0, 0, "", 4.6, 22400, 4.5, 9600, 0, 1, 0),
+            _OfferSpec("bigbasket", "BBNow Dairy", "platform_assured", "BBNow 20-Min", 71, 0, 0, "", 4.7, 38100, 4.7, 45200, 0, 1, 0),
+            _OfferSpec("jiomart", "JioMart Dairy", "verified_seller", "JioMart Verified", 70, 0, 0, "", 4.5, 8900, 4.3, 18400, 1, 1, 0),
+            _OfferSpec("amazon_in", "Amazon Fresh", "platform_assured", "Amazon Fresh", 72, 0, 0, "", 4.6, 19800, 4.7, 68500, 1, 1, 0),
+        ],
+    ),
+    _CatalogProduct(
+        key="nescafe_classic_coffee",
+        title="Nescafe Classic Instant Coffee (200 g Jar)",
+        brand="Nescafe",
+        category="Groceries",
+        aliases=["coffee", "instant coffee", "nescafe", "beverage", "grocery"],
+        mrp=675,
+        offers=[
+            _OfferSpec("amazon_in", "Etrade Fresh", "platform_assured", "Amazon Prime", 569, 0, 0, "", 4.6, 28400, 4.7, 68000, 1, 5, 0),
+            _OfferSpec("flipkart", "SuperComNet Grocery", "platform_assured", "Flipkart Assured", 565, 0, 0, "", 4.6, 18900, 4.6, 94000, 2, 5, 0),
+            _OfferSpec("zepto", "Zepto Beverages", "platform_assured", "10-Min Delivery", 599, 15, 30, "₹30 Bank Offer", 4.7, 9400, 4.6, 11800, 0, 3, 0),
+            _OfferSpec("blinkit", "Blinkit Beverages", "platform_assured", "15-Min Delivery", 595, 19, 0, "", 4.6, 11200, 4.6, 15200, 0, 3, 0),
+            _OfferSpec("bigbasket", "BBNow Beverages", "platform_assured", "BBNow 20-Min", 585, 0, 25, "₹25 Tata Neu", 4.6, 16400, 4.7, 45200, 0, 3, 0),
+            _OfferSpec("swiggy_instamart", "Instamart Beverages", "platform_assured", "20-Min Delivery", 609, 15, 30, "₹30 Swiggy HDFC", 4.5, 6200, 4.5, 9600, 0, 3, 0),
+        ],
+    ),
+    _CatalogProduct(
+        key="tata_tea_gold",
+        title="Tata Tea Gold Assam Leaf Tea (1 kg)",
+        brand="Tata Tea",
+        category="Groceries",
+        aliases=["tea", "chai", "leaf tea", "tata tea", "grocery"],
+        mrp=620,
+        offers=[
+            _OfferSpec("bigbasket", "BBNow Beverages", "brand_official", "Tata Official", 489, 0, 25, "₹25 Tata Neu", 4.6, 21400, 4.7, 45200, 0, 3, 0),
+            _OfferSpec("jiomart", "JioMart Smart Grocery", "verified_seller", "JioMart Verified", 479, 0, 0, "", 4.5, 9400, 4.3, 18400, 1, 3, 0),
+            _OfferSpec("zepto", "Zepto Beverages", "platform_assured", "10-Min Delivery", 499, 15, 0, "", 4.6, 7800, 4.6, 11800, 0, 3, 0),
+            _OfferSpec("blinkit", "Blinkit Beverages", "platform_assured", "15-Min Delivery", 505, 19, 0, "", 4.6, 9100, 4.6, 15200, 0, 3, 0),
+            _OfferSpec("amazon_in", "More Retail Fresh", "platform_assured", "Amazon Prime", 492, 0, 0, "", 4.6, 31200, 4.7, 68500, 1, 3, 0),
+            _OfferSpec("flipkart", "SuperComNet Grocery", "platform_assured", "Flipkart Assured", 485, 0, 0, "", 4.5, 16800, 4.6, 94000, 2, 3, 0),
+        ],
+    ),
+    _CatalogProduct(
+        key="surf_excel_detergent",
+        title="Surf Excel Matic Top Load Liquid Detergent (4 L)",
+        brand="Surf Excel",
+        category="Home Care",
+        aliases=["detergent", "washing liquid", "surf excel", "laundry", "grocery"],
+        mrp=899,
+        offers=[
+            _OfferSpec("amazon_in", "Etrade Online", "platform_assured", "Amazon Prime", 649, 0, 0, "", 4.6, 48200, 4.7, 68000, 1, 7, 0),
+            _OfferSpec("flipkart", "SuperComNet Grocery", "platform_assured", "Flipkart Assured", 639, 0, 32, "5% Flipkart Axis", 4.6, 29400, 4.6, 94000, 2, 7, 0),
+            _OfferSpec("bigbasket", "BBNow Home Care", "platform_assured", "BBNow 20-Min", 659, 0, 30, "₹30 Tata Neu", 4.6, 19200, 4.7, 45200, 0, 5, 0),
+            _OfferSpec("zepto", "Zepto Home Care", "platform_assured", "10-Min Delivery", 679, 15, 0, "", 4.5, 8400, 4.6, 11800, 0, 5, 0),
+            _OfferSpec("blinkit", "Blinkit Home Care", "platform_assured", "15-Min Delivery", 669, 19, 0, "", 4.6, 10200, 4.6, 15200, 0, 5, 0),
+            _OfferSpec("jiomart", "JioMart Home", "verified_seller", "JioMart Verified", 629, 0, 0, "", 4.4, 7100, 4.3, 18400, 2, 5, 0),
+        ],
+    ),
+    _CatalogProduct(
+        key="loreal_shampoo",
+        title="L'Oreal Paris Hyaluron Moisture Shampoo (650 ml)",
+        brand="L'Oreal Paris",
+        category="Beauty & Personal Care",
+        aliases=["shampoo", "hair shampoo", "loreal shampoo", "hair care"],
+        mrp=899,
+        offers=[
+            _OfferSpec("nykaa", "Nykaa Retail Official", "brand_official", "Nykaa Authentic", 629, 0, 50, "₹50 HDFC Offer", 4.5, 19400, 4.8, 32100, 1, 10, 0),
+            _OfferSpec("amazon_in", "RK World Infocom", "platform_assured", "Amazon Prime", 599, 0, 0, "", 4.4, 24100, 4.6, 54000, 1, 7, 0),
+            _OfferSpec("flipkart", "SuperComNet", "platform_assured", "Flipkart Assured", 609, 0, 30, "5% Flipkart Axis", 4.4, 15200, 4.7, 94000, 2, 7, 0),
+            _OfferSpec("zepto", "Zepto Beauty", "platform_assured", "10-Min Delivery", 649, 15, 0, "", 4.5, 4200, 4.6, 11800, 0, 5, 0),
+            _OfferSpec("blinkit", "Blinkit Beauty", "platform_assured", "15-Min Delivery", 655, 19, 0, "", 4.5, 5100, 4.6, 15200, 0, 5, 0),
+            _OfferSpec("myntra", "L'Oreal Official", "brand_official", "Myntra M-Express", 639, 0, 0, "", 4.5, 6800, 4.7, 41200, 2, 10, 0),
+        ],
+    ),
+    _CatalogProduct(
+        key="minimalist_serum",
+        title="Minimalist 10% Niacinamide Face Serum (30 ml)",
+        brand="Minimalist",
+        category="Beauty & Personal Care",
+        aliases=["face serum", "serum", "niacinamide", "skincare", "minimalist"],
+        mrp=599,
+        offers=[
+            _OfferSpec("nykaa", "Minimalist Official", "brand_official", "Nykaa Authentic", 569, 0, 0, "", 4.6, 38400, 4.8, 32100, 1, 10, 0),
+            _OfferSpec("amazon_in", "Minimalist Store", "brand_official", "Amazon Prime", 569, 0, 0, "", 4.5, 29100, 4.7, 21000, 1, 7, 0),
+            _OfferSpec("zepto", "Zepto Skincare", "platform_assured", "10-Min Delivery", 599, 15, 30, "₹30 Zepto Cash", 4.6, 5400, 4.6, 11800, 0, 5, 0),
+            _OfferSpec("blinkit", "Blinkit Skincare", "platform_assured", "15-Min Delivery", 599, 19, 0, "", 4.6, 6100, 4.6, 15200, 0, 5, 0),
+            _OfferSpec("flipkart", "SuperComNet", "platform_assured", "Flipkart Assured", 575, 0, 0, "", 4.5, 11400, 4.7, 94000, 2, 7, 0),
+        ],
+    ),
+    _CatalogProduct(
+        key="prestige_pressure_cooker",
+        title="Prestige Svachh Tri-Ply Stainless Steel Pressure Cooker (5 L)",
+        brand="Prestige",
+        category="Home & Kitchen",
+        aliases=["pressure cooker", "cooker", "prestige cooker", "kitchen"],
+        mrp=4995,
+        offers=[
+            _OfferSpec("amazon_in", "Etrade Online", "platform_assured", "Amazon Prime", 3399, 0, 200, "₹200 SBI Card", 4.5, 18400, 4.7, 68000, 1, 10, 60),
+            _OfferSpec("flipkart", "SuperComNet", "platform_assured", "Flipkart Assured", 3299, 0, 165, "5% Flipkart Axis", 4.5, 12900, 4.7, 94000, 2, 7, 60),
+            _OfferSpec("bigbasket", "BBNow Kitchen", "platform_assured", "BBNow 20-Min", 3499, 0, 150, "₹150 Tata Neu", 4.5, 2400, 4.7, 45200, 0, 7, 60),
+            _OfferSpec("croma", "Croma Official Store", "brand_official", "Prestige Authorized", 3699, 0, 250, "₹250 ICICI Card", 4.6, 640, 4.8, 19500, 1, 7, 60),
+            _OfferSpec("snapdeal", "KitchenHub India", "verified_seller", "Verified Seller", 3199, 75, 0, "", 4.2, 320, 4.0, 3200, 4, 7, 60),
+        ],
+    ),
+    _CatalogProduct(
+        key="boat_airdopes_141",
+        title="boAt Airdopes 141 ANC TWS Earbuds (42 Hours Playback)",
+        brand="boAt",
+        category="Audio",
+        aliases=["earbuds", "earphones", "boat airdopes", "tws", "wireless earbuds", "audio"],
+        mrp=4490,
+        offers=[
+            _OfferSpec("flipkart", "SuperComNet", "platform_assured", "Flipkart Assured", 1399, 0, 70, "5% Flipkart Axis", 4.2, 184000, 4.7, 94000, 1, 7, 12),
+            _OfferSpec("amazon_in", "Appario Retail Private Ltd", "platform_assured", "Amazon Prime", 1499, 0, 0, "", 4.2, 142000, 4.8, 112000, 1, 7, 12),
+            _OfferSpec("zepto", "Zepto Audio Pod", "platform_assured", "10-Min Delivery", 1499, 15, 0, "", 4.3, 6200, 4.6, 11800, 0, 7, 12),
+            _OfferSpec("blinkit", "Blinkit Tech Store", "platform_assured", "15-Min Delivery", 1499, 19, 0, "", 4.2, 8400, 4.6, 15200, 0, 7, 12),
+            _OfferSpec("swiggy_instamart", "Instamart Digital", "platform_assured", "20-Min Delivery", 1549, 15, 100, "₹100 Swiggy HDFC", 4.2, 4100, 4.5, 9600, 0, 7, 12),
+            _OfferSpec("croma", "Croma Official Store", "brand_official", "boAt Authorized", 1599, 0, 0, "", 4.3, 1820, 4.8, 19500, 1, 7, 12),
+            _OfferSpec("snapdeal", "AudioDeals Value", "third_party", "3P Seller", 1199, 49, 0, "", 3.7, 95, 3.6, 220, 5, 3, 12),
+        ],
+    ),
 ]
 
 SAMPLE_BASKETS = [
@@ -342,6 +642,28 @@ SAMPLE_BASKETS = [
             {"name": "Samsung 55-inch 4K QLED TV", "variant": "55QE1D", "quantity": 1},
             {"name": "Sony PlayStation 5 Slim", "variant": "1TB Disc", "quantity": 1},
             {"name": "Philips Digital Air Fryer", "variant": "4.1L", "quantity": 1},
+        ],
+    },
+    {
+        "id": "quick_commerce",
+        "name": "15-Min Quick Delivery",
+        "description": "AirPods Pro 2 + Apple 20W Charger + Philips Air Fryer (Zepto/Blinkit/Instamart/BB)",
+        "products": [
+            {"name": "Apple AirPods Pro 2", "variant": "USB-C", "quantity": 1},
+            {"name": "Apple 20W USB-C Power Adapter", "variant": "Original", "quantity": 1},
+            {"name": "Philips Digital Air Fryer", "variant": "4.1L", "quantity": 1},
+        ],
+    },
+    {
+        "id": "monthly_groceries",
+        "name": "Monthly Groceries & Staples",
+        "description": "Basmati Rice + Aashirvaad Atta + Sunflower Oil + Toor Dal + Nescafe Coffee",
+        "products": [
+            {"name": "Basmati Rice", "variant": "5 kg", "quantity": 1},
+            {"name": "Aashirvaad Atta", "variant": "10 kg", "quantity": 1},
+            {"name": "Sunflower Oil", "variant": "5 L", "quantity": 1},
+            {"name": "Toor Dal", "variant": "1 kg", "quantity": 1},
+            {"name": "Nescafe Coffee", "variant": "200 g", "quantity": 1},
         ],
     },
 ]
@@ -392,8 +714,8 @@ class DemoCatalogProvider(MarketplaceProvider):
     ) -> ProviderResult:
         scored_items: list[tuple[float, _CatalogProduct]] = []
         for item in _CATALOG:
-            sc = match_score(query.name, item.title, [*item.aliases, item.category])
-            if sc >= 0.48:
+            sc = match_score(query.name, item.title, [*item.aliases, item.category, item.brand])
+            if sc >= 0.40:
                 scored_items.append((sc, item))
 
         scored_items.sort(key=lambda pair: -pair[0])
@@ -403,28 +725,32 @@ class DemoCatalogProvider(MarketplaceProvider):
                 matched_title=query.name,
                 offers=[],
                 warnings=[
-                    f"No preloaded demo catalog match for '{query.name}'. "
-                    "Add custom dealer quotes via '+ Add Dealer Offer', paste a product URL, "
+                    f"No built-in catalog match for '{query.name}'. "
+                    "Add custom dealer quotes via '+ Add Quote', paste a product URL, "
                     "or configure a Live Shopping API key in Settings."
                 ],
                 source_name="demo",
             )
 
         top_score = scored_items[0][0]
-        # Specific product query returns single best product; broad category query returns up to 3 brands
+        # Exact/near-exact single product match stays focused; keyword/category matches return up to 4 similar items
+        spread = 0.05 if top_score >= 0.94 else 0.14
         matched_items = [
-            item for sc, item in scored_items if (top_score - sc) <= 0.08
-        ][:3]
+            item for sc, item in scored_items if (top_score - sc) <= spread
+        ][:4]
         if len(matched_items) == 1:
             matched_title = matched_items[0].title
         else:
-            matched_title = f"{query.name.strip()} ({len(matched_items)} matching models)"
+            matched_title = f"{query.name.strip()} ({len(matched_items)} similar products)"
 
         selected_set = set(selected_sites)
         offers: list[DealerOffer] = []
+        unselected_sites: list[str] = []
         for catalog_item in matched_items:
             for idx, spec in enumerate(catalog_item.offers):
                 if spec.site_id not in selected_set:
+                    if spec.site_id not in unselected_sites:
+                        unselected_sites.append(spec.site_id)
                     continue
                 site_info = site_map.get(spec.site_id)
                 site_name = site_info.name if site_info else spec.site_id
@@ -469,14 +795,18 @@ class DemoCatalogProvider(MarketplaceProvider):
 
         warnings: list[str] = []
         if not offers:
+            suggested_names = [
+                site_map[sid].name if sid in site_map else sid for sid in unselected_sites
+            ]
             warnings.append(
-                f"Matched '{matched_title}' in demo catalog, but none of your selected sites "
-                "have demo listings for it. Try selecting Flipkart/Amazon.in/Croma or adding a custom dealer quote."
+                f"Matched '{matched_title}', which is sold on {', '.join(suggested_names)}, "
+                "but none of your currently selected websites carry it."
             )
 
         return ProviderResult(
             matched_title=matched_title,
             offers=offers,
+            suggested_sites=unselected_sites,
             warnings=warnings,
             source_name="demo",
         )

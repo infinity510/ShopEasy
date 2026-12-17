@@ -12,6 +12,7 @@ import httpx
 from aiohttp import web
 from pydantic import ValidationError
 
+from app.assistant import answer_chat_query
 from app.auth import (
     SESSION_COOKIE_NAME,
     build_google_auth_url,
@@ -28,6 +29,7 @@ from app.connectors.url_metadata import parse_product_url
 from app.db import Database
 from app.engine.matcher import normalize_text
 from app.models import (
+    ChatRequest,
     CompareRequest,
     ComparisonResponse,
     CustomOfferCreate,
@@ -74,6 +76,7 @@ async def _parse_model(request: web.Request, model_cls):
 def create_app(
     db_path: Path | str = DB_PATH,
     google_http_client: Optional[httpx.AsyncClient] = None,
+    llm_http_client: Optional[httpx.AsyncClient] = None,
 ) -> web.Application:
     db = Database(db_path)
     service = ComparisonService(db)
@@ -415,6 +418,24 @@ def create_app(
             headers={"Content-Disposition": f'attachment; filename="{cid}.csv"'},
         )
 
+    # --- Chat / Free LLM Assistant ---
+    async def chat_endpoint(request: web.Request) -> web.Response:
+        user = get_current_user(request, db)
+        payload = await _parse_model(request, ChatRequest)
+        comparison = None
+        if payload.comparison_id:
+            saved = db.get_comparison(payload.comparison_id, user_id=user.id)
+            if saved:
+                comparison = ComparisonResponse.model_validate(saved["payload"])
+        result = await answer_chat_query(
+            db,
+            payload.message,
+            comparison,
+            payload.history,
+            http_client=llm_http_client,
+        )
+        return web.json_response(result)
+
     # --- Settings ---
     async def get_settings(_: web.Request) -> web.Response:
         return web.json_response({"settings": db.get_public_settings()})
@@ -440,6 +461,17 @@ def create_app(
                 db.set_setting("google_client_id", payload.google_client_id.strip())
             if payload.google_client_secret is not None and payload.google_client_secret.strip():
                 db.set_setting("google_client_secret", payload.google_client_secret.strip())
+        if payload.clear_llm_keys:
+            db.delete_setting("gemini_api_key")
+            db.delete_setting("groq_api_key")
+            db.delete_setting("ollama_model")
+        else:
+            if payload.gemini_api_key is not None and payload.gemini_api_key.strip():
+                db.set_setting("gemini_api_key", payload.gemini_api_key.strip())
+            if payload.groq_api_key is not None and payload.groq_api_key.strip():
+                db.set_setting("groq_api_key", payload.groq_api_key.strip())
+            if payload.ollama_model is not None:
+                db.set_setting("ollama_model", payload.ollama_model.strip())
         return web.json_response({"settings": db.get_public_settings()})
 
     app.router.add_get("/", index)
@@ -468,6 +500,7 @@ def create_app(
     app.router.add_get("/api/history", list_history)
     app.router.add_get("/api/history/{comparison_id}", get_history_item)
     app.router.add_get("/api/export/{comparison_id}", export_comparison)
+    app.router.add_post("/api/chat", chat_endpoint)
     app.router.add_get("/api/settings", get_settings)
     app.router.add_post("/api/settings", update_settings)
     app.router.add_static("/static/", STATIC_DIR, show_index=False)

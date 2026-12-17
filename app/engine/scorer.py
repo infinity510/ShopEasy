@@ -183,14 +183,15 @@ def _build_why_reasons(
         f"{offer.dealer_name} ({offer.dealer_rating:.1f}★ seller) · {offer.fulfillment_badge}"
     )
 
-    eta = scored.location_adjusted_delivery_days or offer.delivery_days
+    eta = scored.location_adjusted_delivery_days
+    eta_label = "Same-day (15–30 min)" if eta == 0 else f"{eta}-day delivery"
     policy_parts: list[str] = []
     if not scored.is_deliverable:
         policy_parts.append(scored.delivery_status_label)
     elif eta <= fastest_days:
-        policy_parts.append(f"Fastest {eta}-day delivery")
+        policy_parts.append(f"Fastest ({eta_label})")
     else:
-        policy_parts.append(f"{eta}-day delivery")
+        policy_parts.append(eta_label)
     if offer.return_days > 0:
         policy_parts.append(f"{offer.return_days}-day return")
     if offer.warranty_months > 0:
@@ -209,6 +210,7 @@ def score_product_offers(
     filters: ComparisonFilters,
     warnings: Optional[list[str]] = None,
     location: Optional[DeliveryLocation] = None,
+    suggested_sites: Optional[list[str]] = None,
 ) -> ProductComparison:
     """Filter, score, rank, and summarize all dealer offers for a single product query."""
     local_warnings = list(warnings or [])
@@ -433,5 +435,6 @@ def score_product_offers(
         offers=all_offers,
         available_brands=available_brands,
         price_range=price_range,
+        suggested_sites=list(suggested_sites or []),
         warnings=local_warnings,
     )

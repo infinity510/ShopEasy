@@ -155,3 +155,39 @@ async def test_api_compare_and_rescore_with_location(tmp_path: Path) -> None:
         assert vijay_bom and vijay_bom[0]["is_deliverable"] is True
     finally:
         await client.close()
+
+
+async def test_quick_commerce_same_day_metro_vs_remote_deliverability(tmp_path: Path) -> None:
+    app = create_app(db_path=tmp_path / "qcom.db")
+    client = TestClient(TestServer(app))
+    await client.start_server()
+    try:
+        metro_resp = await client.post(
+            "/api/compare",
+            json={
+                "products": [{"name": "Apple 20W USB-C Power Adapter", "quantity": 1}],
+                "selected_sites": ["zepto", "blinkit", "swiggy_instamart", "amazon_in"],
+                "location": {"pincode": "560001", "city": "Bengaluru"},
+            },
+        )
+        assert metro_resp.status == 200
+        metro_offers = (await metro_resp.json())["products"][0]["offers"]
+        zepto_metro = [o for o in metro_offers if o["offer"]["site_id"] == "zepto"][0]
+        assert zepto_metro["is_deliverable"] is True
+        assert zepto_metro["location_adjusted_delivery_days"] == 0
+        assert "Same-day" in zepto_metro["delivery_status_label"]
+
+        remote_resp = await client.post(
+            "/api/compare",
+            json={
+                "products": [{"name": "Apple 20W USB-C Power Adapter", "quantity": 1}],
+                "selected_sites": ["zepto", "blinkit", "amazon_in"],
+                "location": {"pincode": "793001", "city": "Shillong"},
+            },
+        )
+        assert remote_resp.status == 200
+        remote_offers = (await remote_resp.json())["products"][0]["offers"]
+        zepto_remote = [o for o in remote_offers if o["offer"]["site_id"] == "zepto"][0]
+        assert zepto_remote["is_deliverable"] is False
+    finally:
+        await client.close()

@@ -1,4 +1,4 @@
-import { escapeHtml, formatMoney } from "../utils.js";
+import { escapeHtml, formatEta, formatMoney } from "../utils.js";
 
 function _sourceBadge(mode) {
   if (mode === "live_api") return `<span class="pill pill-info">Live API</span>`;
@@ -58,7 +58,9 @@ export function renderDealerMatrix(container, productComp, state, handlers) {
                   Best: <strong>${escapeHtml(site.best_dealer_name)}</strong> (${site.best_total_score}/100)
                 </div>
                 <div class="small muted">
-                  ${site.deliverable_count} deliverable · Fastest ${site.fastest_delivery_days}d · ${site.avg_dealer_rating}★ sellers
+                  ${site.deliverable_count} deliverable · Fastest ${escapeHtml(
+                  formatEta(site.fastest_delivery_days)
+                )} · ${site.avg_dealer_rating}★ sellers
                 </div>
               `
                   : `
@@ -166,7 +168,7 @@ export function renderDealerMatrix(container, productComp, state, handlers) {
                       const o = item.offer;
                       const isWinner = item.rank === 1 && !item.filtered_out;
                       const isPinned = pinnedSet.has(o.id);
-                      const eta = item.location_adjusted_delivery_days || o.delivery_days;
+                      const eta = item.location_adjusted_delivery_days ?? o.delivery_days;
                       const shippingTotal = o.shipping_fee + (item.location_shipping_surcharge || 0);
 
                       return `
@@ -232,7 +234,9 @@ export function renderDealerMatrix(container, productComp, state, handlers) {
                       <div>
                         ${
                           item.is_deliverable
-                            ? `<span class="pill pill-success">✓ Deliverable · ${eta}d</span>`
+                            ? `<span class="pill pill-success">✓ Deliverable · ${escapeHtml(
+                                formatEta(eta)
+                              )}</span>`
                             : `<span class="pill pill-danger">✕ Not Deliverable</span>`
                         }
                       </div>

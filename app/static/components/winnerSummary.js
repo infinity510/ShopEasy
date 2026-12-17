@@ -1,4 +1,4 @@
-import { escapeHtml, formatMoney } from "../utils.js";
+import { escapeHtml, formatEta, formatMoney } from "../utils.js";
 
 function _winnerCardHtml(title, badgeClass, cardClass, scored, currency, qty) {
   if (!scored) {
@@ -10,7 +10,7 @@ function _winnerCardHtml(title, badgeClass, cardClass, scored, currency, qty) {
     `;
   }
   const o = scored.offer;
-  const eta = scored.location_adjusted_delivery_days || o.delivery_days;
+  const eta = scored.location_adjusted_delivery_days ?? o.delivery_days;
   return `
     <div class="winner-card ${cardClass}">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
@@ -25,7 +25,9 @@ function _winnerCardHtml(title, badgeClass, cardClass, scored, currency, qty) {
         <div class="small muted">
           ${escapeHtml(o.fulfillment_badge)} · ${
     scored.is_deliverable
-      ? `<span style="color:var(--success);font-weight:600;">✓ Deliverable in ${eta}d</span>`
+      ? `<span style="color:var(--success);font-weight:600;">✓ Deliverable · ${escapeHtml(
+          formatEta(eta)
+        )}</span>`
       : `<span style="color:var(--danger);font-weight:600;">✕ Not Deliverable</span>`
   }
         </div>

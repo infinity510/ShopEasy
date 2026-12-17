@@ -16,6 +16,13 @@ export function formatMoney(amount, currency = "INR") {
   })}`;
 }
 
+export function formatEta(days) {
+  if (days == null || Number.isNaN(Number(days))) return "—";
+  const d = Number(days);
+  if (d === 0) return "Same-day (15–30m)";
+  return `${d}d`;
+}
+
 export async function apiFetch(url, options = {}) {
   const resp = await fetch(url, {
     headers: { "Content-Type": "application/json", ...(options.headers || {}) },

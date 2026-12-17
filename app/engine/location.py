@@ -250,7 +250,10 @@ def evaluate_deliverability(
     surcharge = 0.0
     cod_ok = offer.cod_available
 
-    if location.zone == "tier2":
+    if offer.delivery_days == 0:
+        # Quick commerce (10–30 min / same-day dark store)
+        eta = 0 if location.zone == "metro" else 1
+    elif location.zone == "tier2":
         eta = max(offer.delivery_days + 1, 2)
     elif location.zone == "tier3_remote":
         eta = offer.delivery_days + (4 if location.region in ("northeast", "islands") else 3)
@@ -260,7 +263,8 @@ def evaluate_deliverability(
             cod_ok = False
 
     pin_str = f" ({location.pincode})" if location.pincode else ""
-    label = f"Deliverable to {location.city}{pin_str} · {eta}d"
+    eta_text = "Same-day (15–30 min)" if eta == 0 else f"{eta}d"
+    label = f"Deliverable to {location.city}{pin_str} · {eta_text}"
     if surcharge > 0:
         label += f" (+₹{surcharge:.0f} remote shipping)"
 

@@ -1,6 +1,6 @@
 # ShopEasy — Multi-Site & Multi-Dealer Product Comparison
 
-Web application for comparing one or multiple products across e-commerce websites (`Flipkart`, `Amazon.in`, `Croma`, `Reliance Digital`, `Tata CLiQ`, `Vijay Sales`, `JioMart`, `Meesho`, plus custom stores) and across individual dealers/sellers within each website—incorporating **location-based deliverability**, **Bayesian-adjusted product & dealer ratings**, **landed cost**, and **multi-product basket optimization**.
+Web application for comparing one or multiple products across 16 popular Indian e-commerce and quick-commerce websites (`Flipkart`, `Amazon.in`, `Zepto`, `Blinkit`, `Swiggy Instamart`, `BigBasket`, `Croma`, `Reliance Digital`, `Tata CLiQ`, `Vijay Sales`, `JioMart`, `Meesho`, `Snapdeal`, `Myntra`, `Ajio`, `Nykaa`, plus custom stores) and across individual dealers/sellers within each website—incorporating **location-based deliverability**, **Bayesian-adjusted product & dealer ratings**, **landed cost**, and **multi-product basket optimization**.
 
 ## Features
 

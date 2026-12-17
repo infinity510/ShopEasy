@@ -12,6 +12,7 @@ from app.models import DealerOffer, MarketplaceInfo, ProductQuery
 class ProviderResult:
     matched_title: str = ""
     offers: list[DealerOffer] = field(default_factory=list)
+    suggested_sites: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     source_name: str = ""
 

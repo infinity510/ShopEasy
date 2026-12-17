@@ -42,7 +42,16 @@ const state = {
     guest_item_counts: { total: 0 },
   },
   sites: [],
-  selectedSites: ["flipkart", "amazon_in", "croma", "reliance_digital", "vijay_sales"],
+  selectedSites: [
+    "flipkart",
+    "amazon_in",
+    "zepto",
+    "blinkit",
+    "bigbasket",
+    "swiggy_instamart",
+    "jiomart",
+    "croma",
+  ],
   showAddSiteForm: false,
   showFiltersDrawer: false,
   showCustomPrice: false,
@@ -462,12 +471,52 @@ function renderResultsOnlyBody() {
     `
       : "";
 
+  const siteMap = new Map(state.sites.map((s) => [s.id, s.name]));
+  const suggestedIds = activeProduct?.suggested_sites || [];
+  const suggestedNames = suggestedIds.map((id) => siteMap.get(id) || id);
+  const suggestBannerHtml =
+    suggestedIds.length > 0
+      ? `
+      <div class="alert alert-info" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
+        <span>Also available on <strong>${escapeHtml(suggestedNames.join(", "))}</strong></span>
+        <button id="btn-include-suggested-sites" class="btn btn-primary btn-sm" type="button">
+          Include These Websites &amp; Re-Compare
+        </button>
+      </div>
+    `
+      : "";
+
+  const noOfferActionsHtml =
+    activeProduct && activeProduct.total_offers === 0
+      ? `
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;">
+        <button id="btn-empty-add-quote" class="btn btn-primary btn-sm" type="button">+ Add Custom Quote / Paste URL</button>
+        <button id="btn-empty-change-sites" class="btn btn-secondary btn-sm" type="button">Change Websites</button>
+      </div>
+    `
+      : "";
+
   bodyEl.innerHTML = `
     ${basketHtml}
     ${tabsHtml}
+    ${suggestBannerHtml}
     ${activeProduct ? renderWinnerSummary(activeProduct, currency) : ""}
+    ${noOfferActionsHtml}
     <div id="dealer-matrix-root"></div>
   `;
+
+  const includeBtn = bodyEl.querySelector("#btn-include-suggested-sites");
+  if (includeBtn) {
+    includeBtn.addEventListener("click", () => {
+      const merged = new Set([...state.selectedSites, ...suggestedIds]);
+      state.selectedSites = Array.from(merged);
+      runComparison();
+    });
+  }
+  const addQuoteBtn = bodyEl.querySelector("#btn-empty-add-quote");
+  if (addQuoteBtn) addQuoteBtn.addEventListener("click", openAddCustomQuoteFlow);
+  const changeSitesBtn = bodyEl.querySelector("#btn-empty-change-sites");
+  if (changeSitesBtn) changeSitesBtn.addEventListener("click", () => navigate("sites"));
 
   bodyEl.querySelectorAll("[data-tab-idx]").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -606,7 +655,16 @@ async function refreshStatusAndSites() {
   const validIds = new Set(state.sites.map((s) => s.id));
   state.selectedSites = state.selectedSites.filter((id) => validIds.has(id));
   if (!state.selectedSites.length) {
-    state.selectedSites = ["flipkart", "amazon_in", "croma", "reliance_digital", "vijay_sales"];
+    state.selectedSites = [
+      "flipkart",
+      "amazon_in",
+      "zepto",
+      "blinkit",
+      "bigbasket",
+      "swiggy_instamart",
+      "jiomart",
+      "croma",
+    ];
   }
 }
 

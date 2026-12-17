@@ -1,4 +1,4 @@
-import { escapeHtml, formatMoney } from "../utils.js";
+import { escapeHtml, formatEta, formatMoney } from "../utils.js";
 
 export function renderCompareTray(trayEl, pinnedOffers, handlers) {
   if (!pinnedOffers.length) {
@@ -40,7 +40,7 @@ export function renderSideCompareModal(modalRoot, pinnedOffers, currency, onClos
   const maxProdRating = Math.max(...pinnedOffers.map((i) => i.bayesian_product_rating));
   const maxDealerTrust = Math.max(...pinnedOffers.map((i) => i.dealer_trust_score));
   const minEta = Math.min(
-    ...pinnedOffers.map((i) => i.location_adjusted_delivery_days || i.offer.delivery_days)
+    ...pinnedOffers.map((i) => i.location_adjusted_delivery_days ?? i.offer.delivery_days)
   );
   const maxScore = Math.max(...pinnedOffers.map((i) => i.total_score));
 
@@ -82,9 +82,9 @@ export function renderSideCompareModal(modalRoot, pinnedOffers, currency, onClos
     },
     {
       label: "Delivery ETA",
-      render: (i) => `${i.location_adjusted_delivery_days || i.offer.delivery_days} day(s)`,
+      render: (i) => escapeHtml(formatEta(i.location_adjusted_delivery_days ?? i.offer.delivery_days)),
       isBest: (i) =>
-        i.is_deliverable && (i.location_adjusted_delivery_days || i.offer.delivery_days) === minEta,
+        i.is_deliverable && (i.location_adjusted_delivery_days ?? i.offer.delivery_days) === minEta,
     },
     {
       label: "Product Rating",

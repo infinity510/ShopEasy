@@ -30,7 +30,19 @@ async def test_sites_and_suggestions_endpoints(tmp_path: Path) -> None:
         assert resp.status == 200
         data = await resp.json()
         site_ids = {s["id"] for s in data["sites"]}
-        assert {"flipkart", "amazon_in", "croma"}.issubset(site_ids)
+        assert {
+            "flipkart",
+            "amazon_in",
+            "zepto",
+            "blinkit",
+            "swiggy_instamart",
+            "bigbasket",
+            "croma",
+            "myntra",
+            "ajio",
+            "nykaa",
+            "snapdeal",
+        }.issubset(site_ids)
 
         add_resp = await client.post(
             "/api/sites",
