@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import httpx
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
@@ -189,5 +190,170 @@ async def test_quick_commerce_same_day_metro_vs_remote_deliverability(tmp_path: 
         remote_offers = (await remote_resp.json())["products"][0]["offers"]
         zepto_remote = [o for o in remote_offers if o["offer"]["site_id"] == "zepto"][0]
         assert zepto_remote["is_deliverable"] is False
+    finally:
+        await client.close()
+
+
+async def test_api_location_resolve_and_auto_detect(tmp_path: Path) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "nominatim.openstreetmap.org/reverse" in url:
+            return httpx.Response(
+                200,
+                json={
+                    "address": {
+                        "country_code": "in",
+                        "postcode": "560043",
+                        "city": "Bengaluru",
+                        "state": "Karnataka",
+                    }
+                },
+            )
+        if "api.postalpincode.in/pincode/403001" in url:
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "Status": "Success",
+                        "PostOffice": [{"District": "North Goa", "State": "Goa"}],
+                    }
+                ],
+            )
+        if "ipwho.is" in url:
+            return httpx.Response(
+                200,
+                json={
+                    "success": True,
+                    "country_code": "IN",
+                    "city": "Mumbai",
+                    "region": "Maharashtra",
+                    "postal": "400001",
+                },
+            )
+        return httpx.Response(404)
+
+    mock_http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    app = create_app(db_path=tmp_path / "detect.db", location_http_client=mock_http)
+    client = TestClient(TestServer(app))
+    await client.start_server()
+    try:
+        # 1. Local PIN resolution (metro 560043)
+        r1 = await client.get("/api/location/resolve?pincode=560043")
+        assert r1.status == 200
+        d1 = await r1.json()
+        assert d1["pincode"] == "560043"
+        assert d1["city"] == "Bengaluru"
+        assert d1["zone"] == "metro"
+
+        # 2. Enriched PIN resolution via India Post mock (403001)
+        r2 = await client.get("/api/location/resolve?pincode=403001")
+        assert r2.status == 200
+        d2 = await r2.json()
+        assert d2["pincode"] == "403001"
+        assert "Goa" in d2["city"]
+
+        # 3. Blank PIN -> All India
+        r_empty = await client.get("/api/location/resolve")
+        assert r_empty.status == 200
+        assert (await r_empty.json())["label"] == "All India"
+
+        # 4. GPS reverse geocode detection
+        r_gps = await client.get("/api/location/detect?lat=13.021&lon=77.654")
+        assert r_gps.status == 200
+        dgps = await r_gps.json()
+        assert dgps["detected"] is True
+        assert dgps["source"] == "gps"
+        assert dgps["pincode"] == "560043"
+        assert dgps["city"] == "Bengaluru"
+
+        # 5. IP fallback detection
+        r_ip = await client.get("/api/location/detect?mode=ip")
+        assert r_ip.status == 200
+        dip = await r_ip.json()
+        assert dip["detected"] is True
+        assert dip["source"] == "ip"
+        assert dip["pincode"] == "400001"
+        assert dip["city"] == "Mumbai"
+
+        # 6. Validation of malformed coordinates
+        r_bad = await client.get("/api/location/detect?lat=abc&lon=77")
+        assert r_bad.status == 400
+    finally:
+        await client.close()
+        await mock_http.aclose()
+
+
+async def test_api_location_detect_handles_offline_gracefully(tmp_path: Path) -> None:
+    def offline_handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("offline", request=request)
+
+    mock_http = httpx.AsyncClient(transport=httpx.MockTransport(offline_handler))
+    app = create_app(db_path=tmp_path / "offline.db", location_http_client=mock_http)
+    client = TestClient(TestServer(app))
+    await client.start_server()
+    try:
+        r = await client.get("/api/location/detect?mode=ip")
+        assert r.status == 200
+        data = await r.json()
+        assert data["detected"] is False
+        assert data["label"] == "All India"
+    finally:
+        await client.close()
+        await mock_http.aclose()
+
+
+async def test_api_sites_filtered_by_location_deliverability(tmp_path: Path) -> None:
+    app = create_app(db_path=tmp_path / "sites_loc.db")
+    client = TestClient(TestServer(app))
+    await client.start_server()
+    try:
+        # Without location -> all 16 deliverable
+        r_all = await client.get("/api/sites")
+        assert r_all.status == 200
+        d_all = await r_all.json()
+        assert len(d_all["sites"]) == 16
+        assert d_all["deliverable_count"] == 16
+
+        # Bengaluru metro (560043): Zepto delivers, Vijay Sales does not (west/north/hyderabad)
+        r_blr = await client.get("/api/sites?pincode=560043")
+        assert r_blr.status == 200
+        blr_map = {s["id"]: s for s in (await r_blr.json())["sites"]}
+        assert blr_map["zepto"]["is_deliverable"] is True
+        assert blr_map["vijay_sales"]["is_deliverable"] is False
+
+        # Jaipur tier-2 (302001): Vijay Sales delivers (north) and Blinkit delivers; Zepto is metro-only
+        r_jpr = await client.get("/api/sites?pincode=302001")
+        assert r_jpr.status == 200
+        jpr_map = {s["id"]: s for s in (await r_jpr.json())["sites"]}
+        assert jpr_map["vijay_sales"]["is_deliverable"] is True
+        assert jpr_map["blinkit"]["is_deliverable"] is True
+        assert jpr_map["zepto"]["is_deliverable"] is False
+
+        # Shillong remote (793001): quick commerce & electronics excluded; Pan-India marketplaces remain
+        r_shl = await client.get("/api/sites?pincode=793001")
+        assert r_shl.status == 200
+        shl_data = await r_shl.json()
+        shl_map = {s["id"]: s for s in shl_data["sites"]}
+        assert shl_map["flipkart"]["is_deliverable"] is True
+        assert shl_map["amazon_in"]["is_deliverable"] is True
+        assert shl_map["zepto"]["is_deliverable"] is False
+        assert shl_map["blinkit"]["is_deliverable"] is False
+        assert shl_map["croma"]["is_deliverable"] is False
+        assert shl_data["deliverable_count"] == 7
+
+        # Suggested unselected sites in compare also respect location serviceability
+        cmp_resp = await client.post(
+            "/api/compare",
+            json={
+                "products": [{"name": "rice", "quantity": 1}],
+                "selected_sites": ["flipkart", "amazon_in"],
+                "location": {"pincode": "793001", "city": "Shillong"},
+            },
+        )
+        assert cmp_resp.status == 200
+        suggested = (await cmp_resp.json())["products"][0]["suggested_sites"]
+        assert "zepto" not in suggested
+        assert "blinkit" not in suggested
+        assert "bigbasket" not in suggested
     finally:
         await client.close()

@@ -19,6 +19,8 @@ class MarketplaceInfo(BaseModel):
     supports_demo: bool = True
     supports_url_metadata: bool = True
     supports_live_api: bool = False
+    is_deliverable: bool = True
+    delivery_note: str = ""
 
 
 class DeliveryLocation(BaseModel):

@@ -1,26 +1,70 @@
-import { escapeHtml, formatEta, formatMoney } from "../utils.js";
+import { escapeHtml, formatEta, formatMoney, renderSiteMonogram } from "../utils.js";
 
-function _miniCard(label, badgeClass, scored, currency) {
+function _podiumCard(slotLabel, cardClass, pillClass, scored, currency, sites, qty) {
   if (!scored) return "";
   const o = scored.offer;
+  const eta = scored.location_adjusted_delivery_days ?? o.delivery_days;
   return `
-    <div class="alt-mini-card">
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
-        <span class="pill ${badgeClass}">${escapeHtml(label)}</span>
-        <strong class="mono" style="font-size:15px;">${formatMoney(scored.effective_unit_cost, currency)}</strong>
+    <div class="podium-card ${cardClass}" data-open-offer="${escapeHtml(
+    o.id
+  )}" role="button" tabindex="0" title="Click to view all discounts &amp; product details">
+      <div>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+          <span class="pill ${pillClass}">${escapeHtml(slotLabel)}</span>
+          <span class="pill pill-neutral mono">${scored.total_score.toFixed(1)}/100</span>
+        </div>
+
+        <div style="display:flex;align-items:center;gap:10px;margin-top:10px;">
+          ${renderSiteMonogram(o.site_id, o.site_name, sites, true)}
+          <div style="min-width:0;">
+            <div style="font-weight:800;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
+              ${escapeHtml(o.site_name)}
+            </div>
+            <div class="small muted" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
+              ${escapeHtml(o.dealer_name)}
+            </div>
+          </div>
+        </div>
+
+        <div class="small muted" style="margin-top:7px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
+          ${escapeHtml(o.product_title)}
+        </div>
       </div>
-      <div class="small">
-        <strong>${escapeHtml(o.site_name)}</strong> · ${escapeHtml(o.dealer_name)}
-      </div>
-      <div class="small muted">
-        ${o.product_rating.toFixed(1)}★ (${o.product_review_count.toLocaleString()}) · Seller ${o.dealer_rating.toFixed(1)}★
+
+      <div style="display:flex;justify-content:space-between;align-items:flex-end;gap:10px;padding-top:10px;border-top:1px solid var(--border);">
+        <div>
+          <div class="mono" style="font-size:21px;font-weight:800;line-height:1;">
+            ${formatMoney(scored.effective_unit_cost, currency)}
+          </div>
+          <div class="small" style="margin-top:4px;color:${
+            scored.is_deliverable ? "var(--success)" : "var(--danger)"
+          };font-weight:600;">
+            ${scored.is_deliverable ? `✓ ${escapeHtml(formatEta(eta))}` : "✕ Unavailable"}
+          </div>
+        </div>
+        <div style="text-align:right;">
+          <div class="small">
+            <strong>${o.product_rating.toFixed(1)}★</strong>
+            <span class="muted">(${o.product_review_count.toLocaleString()})</span>
+          </div>
+          <div class="small" style="color:var(--primary);font-weight:700;margin-top:3px;">
+            ${
+              o.bank_discount > 0
+                ? `−${formatMoney(o.bank_discount, currency)} offer · Details →`
+                : qty > 1
+                ? `${formatMoney(scored.effective_total_cost, currency)} total · Details →`
+                : "Discounts & Details →"
+            }
+          </div>
+        </div>
       </div>
     </div>
   `;
 }
 
-export function renderWinnerSummary(productComp, currency) {
+export function renderWinnerSummary(productComp, currency, sites = []) {
   const qty = productComp.query.quantity || 1;
+  const eligible = (productComp.offers || []).filter((o) => !o.filtered_out);
   const best = productComp.best_overall;
   const cheap = productComp.lowest_cost;
   const trust = productComp.highest_trusted;
@@ -38,82 +82,69 @@ export function renderWinnerSummary(productComp, currency) {
         <div class="winner-card overall">
           <span class="pill pill-warning">No Match Under Current Filters</span>
           <p class="small muted" style="margin:4px 0 0;">
-            Try clearing filters, enabling "Show excluded", or adding a custom quote.
+            Try resetting filters, enabling "Show excluded", or adding a custom seller quote.
           </p>
         </div>
       </div>
     `;
   }
 
-  const o = best.offer;
-  const eta = best.location_adjusted_delivery_days ?? o.delivery_days;
-  const hasDifferentCheap = cheap && cheap.offer.id !== o.id;
-  const hasDifferentTrust = trust && trust.offer.id !== o.id && (!cheap || trust.offer.id !== cheap.offer.id);
+  // Pick up to 3 distinct podium winners cleanly (Option 2: Top-3 Trade-off Highlights)
+  const usedIds = new Set([best.offer.id]);
+  const cards = [
+    {
+      label: "🏆 Best Overall",
+      cls: "overall",
+      pill: "pill-success",
+      scored: best,
+    },
+  ];
 
-  const heroCard = `
-    <div class="winner-card overall">
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-        <div style="display:flex;gap:6px;flex-wrap:wrap;">
-          <span class="pill pill-success">🏆 Best Choice</span>
-          ${!hasDifferentCheap ? `<span class="pill pill-info">💰 Lowest Cost</span>` : ""}
-          ${!hasDifferentTrust && (!trust || trust.offer.id === o.id) ? `<span class="pill pill-accent">⭐ Top Rated</span>` : ""}
-        </div>
-        <span class="pill pill-neutral mono">Score ${best.total_score}/100</span>
-      </div>
+  let second = cheap && !usedIds.has(cheap.offer.id) ? cheap : null;
+  let secondLabel = "💰 Lowest Cost";
+  if (!second) {
+    second = eligible
+      .filter((o) => !usedIds.has(o.offer.id))
+      .sort((a, b) => a.effective_unit_cost - b.effective_unit_cost)[0];
+    if (second) {
+      secondLabel =
+        second.location_adjusted_delivery_days === 0 ? "⚡ 2nd Cheapest · Fast" : "💰 2nd Best Price";
+    }
+  }
+  if (second) {
+    usedIds.add(second.offer.id);
+    cards.push({ label: secondLabel, cls: "cheapest", pill: "pill-info", scored: second });
+  }
 
-      <div style="display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:12px;">
-        <div>
-          <div style="font-size:17px;font-weight:800;">
-            ${escapeHtml(o.site_name)} · ${escapeHtml(o.dealer_name)}
-          </div>
-          <div class="small muted">
-            ${escapeHtml(o.fulfillment_badge)} ·
-            ${
-              best.is_deliverable
-                ? `<span style="color:var(--success);font-weight:600;">✓ Deliverable (${escapeHtml(
-                    formatEta(eta)
-                  )})</span>`
-                : `<span style="color:var(--danger);font-weight:600;">✕ Not Deliverable</span>`
-            }
-          </div>
-        </div>
-        <div style="text-align:right;">
-          <div class="winner-price mono">${formatMoney(best.effective_unit_cost, currency)}</div>
-          <div class="small muted">
-            ${qty > 1 ? `Total (×${qty}): ${formatMoney(best.effective_total_cost, currency)} · ` : ""}
-            Saves ${best.savings_pct_vs_mrp}% vs MRP
-          </div>
-        </div>
-      </div>
-
-      <div class="small">
-        Product <strong>${o.product_rating.toFixed(1)}★</strong> (${o.product_review_count.toLocaleString()} reviews) ·
-        Seller <strong>${o.dealer_rating.toFixed(1)}★</strong> ·
-        ${o.return_days}d return · ${o.warranty_months}m warranty
-      </div>
-    </div>
-  `;
-
-  const sideAlts =
-    hasDifferentCheap || hasDifferentTrust
-      ? `
-      <div class="winner-alt-stack">
-        ${hasDifferentCheap ? _miniCard("💰 Cheapest Alternative", "pill-info", cheap, currency) : ""}
-        ${hasDifferentTrust ? _miniCard("⭐ Highest Rated Dealer", "pill-accent", trust, currency) : ""}
-      </div>
-    `
-      : "";
+  let third = trust && !usedIds.has(trust.offer.id) ? trust : null;
+  let thirdLabel = "⭐ Top Rated";
+  if (!third) {
+    third = eligible
+      .filter((o) => !usedIds.has(o.offer.id))
+      .sort((a, b) => b.bayesian_product_rating - a.bayesian_product_rating)[0];
+    if (third && third.location_adjusted_delivery_days === 0) {
+      thirdLabel = "⚡ Fast Quick Delivery";
+    }
+  }
+  if (third) {
+    usedIds.add(third.offer.id);
+    cards.push({ label: thirdLabel, cls: "trusted", pill: "pill-accent", scored: third });
+  }
 
   return `
     <div>
       <div style="display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
-        <h3 style="margin:0;font-size:18px;">${escapeHtml(productComp.matched_catalog_name)}</h3>
-        <span class="small muted">${productComp.eligible_offers} eligible of ${productComp.total_offers} dealers</span>
+        <div>
+          <h3 style="margin:0;font-size:18px;">${escapeHtml(productComp.matched_catalog_name)}</h3>
+          <span class="small muted">Click any product card or seller strip below to view all discounts &amp; full details</span>
+        </div>
+        <span class="small muted">${productComp.eligible_offers} eligible of ${productComp.total_offers} sellers</span>
       </div>
       ${warningsHtml}
-      <div class="${sideAlts ? "hero-winner-layout" : ""}">
-        ${heroCard}
-        ${sideAlts}
+      <div class="podium-grid">
+        ${cards
+          .map((c) => _podiumCard(c.label, c.cls, c.pill, c.scored, currency, sites, qty))
+          .join("")}
       </div>
     </div>
   `;

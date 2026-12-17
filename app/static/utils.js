@@ -42,6 +42,38 @@ export async function apiFetch(url, options = {}) {
   return data;
 }
 
+const SITE_ABBR = {
+  flipkart: "Fk",
+  amazon_in: "Am",
+  zepto: "Zp",
+  blinkit: "Bl",
+  swiggy_instamart: "SI",
+  bigbasket: "BB",
+  croma: "Cr",
+  reliance_digital: "RD",
+  vijay_sales: "VS",
+  tata_cliq: "TC",
+  jiomart: "JM",
+  meesho: "Me",
+  snapdeal: "Sn",
+  myntra: "My",
+  ajio: "Aj",
+  nykaa: "Ny",
+};
+
+export function renderSiteMonogram(siteId, siteName, sites = [], small = false) {
+  const siteObj = (sites || []).find((s) => s.id === siteId);
+  const bg = (siteObj && siteObj.color) || "#475569";
+  let abbr = SITE_ABBR[siteId];
+  if (!abbr) {
+    const words = String(siteName || siteId || "?").trim().split(/\s+/);
+    abbr = words.length > 1 ? (words[0][0] + words[1][0]).toUpperCase() : words[0].slice(0, 2).toUpperCase();
+  }
+  return `<div class="store-monogram ${small ? "sm" : ""}" style="background:${escapeHtml(
+    bg
+  )}" aria-hidden="true">${escapeHtml(abbr)}</div>`;
+}
+
 export function showToast(message, variant = "info") {
   let stack = document.getElementById("toast-stack");
   if (!stack) {

@@ -1,0 +1,333 @@
+import { escapeHtml, formatEta, formatMoney, renderSiteMonogram } from "../utils.js";
+
+export function renderDealDetailsPage(container, state, handlers) {
+  const { comparison, activeProductIdx, selectedOfferId, currency, weights, pinnedOfferIds, sites } = state;
+  if (!comparison || !comparison.products || !comparison.products.length) {
+    handlers.onBackToResults();
+    return;
+  }
+
+  const productComp = comparison.products[activeProductIdx] || comparison.products[0];
+  const scored =
+    (productComp.offers || []).find((item) => item.offer.id === selectedOfferId) ||
+    productComp.best_overall ||
+    productComp.offers[0];
+
+  if (!scored) {
+    handlers.onBackToResults();
+    return;
+  }
+
+  const o = scored.offer;
+  const qty = productComp.query.quantity || 1;
+  const isPinned = pinnedOfferIds.includes(o.id);
+  const eta = scored.location_adjusted_delivery_days ?? o.delivery_days;
+  const mrpInstantDiscount = Math.max(0, o.mrp - o.listed_price);
+  const mrpDiscountPct = o.mrp > 0 ? Math.round((mrpInstantDiscount / o.mrp) * 100) : 0;
+  const appliedBankDiscount = weights.apply_bank_discount ? o.bank_discount : 0;
+  const finalDisplayTotal = qty > 1 ? scored.effective_total_cost : scored.effective_unit_cost;
+
+  const altSellers = (productComp.offers || [])
+    .filter((item) => !item.filtered_out && item.offer.id !== o.id)
+    .slice(0, 4);
+
+  container.innerHTML = `
+    <div class="center-card wide-card" style="display:flex;flex-direction:column;gap:16px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <button id="btn-back-to-results" class="btn btn-secondary btn-sm" type="button">← Back to All Deals</button>
+          <span class="pill pill-success">📍 ${escapeHtml(comparison.resolved_location_label || "All India")}</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <button id="btn-detail-pin" class="btn btn-sm ${isPinned ? "btn-primary" : "btn-secondary"}" type="button">
+            ${isPinned ? "✓ Pinned to Compare" : "+ Pin to Compare"}
+          </button>
+          ${
+            o.product_url
+              ? `<a class="btn btn-primary btn-sm" href="${escapeHtml(
+                  o.product_url
+                )}" target="_blank" rel="noopener noreferrer">Buy on ${escapeHtml(o.site_name)} ↗</a>`
+              : ""
+          }
+        </div>
+      </div>
+
+      <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:14px;flex-wrap:wrap;padding-bottom:14px;border-bottom:1px solid var(--border);">
+        <div style="display:flex;align-items:flex-start;gap:12px;min-width:0;flex:1 1 320px;">
+          ${renderSiteMonogram(o.site_id, o.site_name, sites)}
+          <div style="min-width:0;">
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:4px;">
+              <span class="pill pill-neutral">${escapeHtml(o.fulfillment_badge)}</span>
+              ${o.brand ? `<span class="pill pill-info">${escapeHtml(o.brand)}</span>` : ""}
+              ${
+                !scored.filtered_out
+                  ? `<span class="pill ${scored.rank === 1 ? "pill-success" : "pill-neutral"}">${
+                      scored.rank === 1 ? "🏆 #1 Best Overall" : `Rank #${scored.rank}`
+                    }</span>`
+                  : `<span class="pill pill-danger">Excluded by Filter</span>`
+              }
+            </div>
+            <h2 style="margin:0;font-size:20px;font-weight:800;letter-spacing:-0.015em;">
+              ${escapeHtml(o.product_title)}
+            </h2>
+            <div class="small muted" style="margin-top:4px;">
+              Sold on <strong>${escapeHtml(o.site_name)}</strong> by <strong>${escapeHtml(
+    o.dealer_name
+  )}</strong> (${o.dealer_rating.toFixed(1)}★ seller rating)
+            </div>
+          </div>
+        </div>
+
+        <div style="text-align:right;">
+          <div class="mono" style="font-size:26px;font-weight:800;line-height:1.1;">
+            ${formatMoney(scored.effective_unit_cost, currency)}
+          </div>
+          <div class="small muted" style="margin-top:3px;">
+            MRP <span style="text-decoration:line-through;">${formatMoney(o.mrp, currency)}</span>
+            · <strong style="color:var(--success);">${scored.savings_pct_vs_mrp}% off</strong>
+          </div>
+        </div>
+      </div>
+
+      <div class="details-grid">
+        <!-- Card 1: Complete Discounts & Price Waterfall -->
+        <div class="panel" style="padding:16px 18px;">
+          <div class="panel-header" style="margin-bottom:8px;">
+            <h3 class="panel-title">All Discounts &amp; Price Breakdown</h3>
+            <span class="pill pill-success">Save ${formatMoney(scored.savings_vs_mrp, currency)} vs MRP</span>
+          </div>
+
+          <div>
+            <div class="discount-row">
+              <span class="muted">MRP (Original Retail Price)</span>
+              <span class="mono" style="text-decoration:line-through;">${formatMoney(o.mrp, currency)}</span>
+            </div>
+            <div class="discount-row">
+              <span>Seller Instant Discount ${mrpDiscountPct > 0 ? `(${mrpDiscountPct}% off)` : ""}</span>
+              <span class="mono" style="color:var(--success);font-weight:700;">
+                ${mrpInstantDiscount > 0 ? `−${formatMoney(mrpInstantDiscount, currency)}` : "₹0"}
+              </span>
+            </div>
+            <div class="discount-row">
+              <span class="muted">Listed Store Price</span>
+              <span class="mono">${formatMoney(o.listed_price, currency)}</span>
+            </div>
+            <div class="discount-row">
+              <span>Delivery / Shipping Fee</span>
+              <span class="mono" style="color:${o.shipping_fee > 0 ? "inherit" : "var(--success)"};font-weight:600;">
+                ${o.shipping_fee > 0 ? `+${formatMoney(o.shipping_fee, currency)}` : "FREE"}
+              </span>
+            </div>
+            ${
+              scored.location_shipping_surcharge > 0
+                ? `
+              <div class="discount-row">
+                <span>Remote Zone Surcharge</span>
+                <span class="mono" style="color:var(--warning);font-weight:600;">
+                  +${formatMoney(scored.location_shipping_surcharge, currency)}
+                </span>
+              </div>
+            `
+                : ""
+            }
+            <div class="discount-row">
+              <span>Bank / Card Offer</span>
+              <span class="mono" style="color:${
+                appliedBankDiscount > 0 ? "var(--success)" : "var(--text-subtle)"
+              };font-weight:700;">
+                ${
+                  o.bank_discount > 0
+                    ? appliedBankDiscount > 0
+                      ? `−${formatMoney(appliedBankDiscount, currency)}`
+                      : `−${formatMoney(o.bank_discount, currency)} (unchecked)`
+                    : "None listed"
+                }
+              </span>
+            </div>
+          </div>
+
+          ${
+            o.bank_discount > 0
+              ? `
+            <div class="discount-highlight-box" style="margin-top:10px;display:flex;flex-direction:column;gap:8px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                <strong class="small" style="color:var(--success);">
+                  💳 ${escapeHtml(o.bank_offer_text || `Save ${formatMoney(o.bank_discount, currency)} with eligible bank/card`)}
+                </strong>
+                <span class="pill pill-success">−${formatMoney(o.bank_discount, currency)}</span>
+              </div>
+              <label class="toggle-row" style="font-size:12px;">
+                <span>Include bank/card discount in final price</span>
+                <input id="chk-detail-bank-discount" type="checkbox" ${weights.apply_bank_discount ? "checked" : ""} />
+              </label>
+            </div>
+          `
+              : ""
+          }
+
+          <div class="divider" style="margin:12px 0;"></div>
+
+          <div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px;">
+            <div>
+              <strong>Final Landed Cost ${qty > 1 ? `(Qty ×${qty})` : "(Per Unit)"}</strong>
+              ${
+                scored.savings_vs_max_offer > 0
+                  ? `<div class="small" style="color:var(--success);">${formatMoney(
+                      scored.savings_vs_max_offer,
+                      currency
+                    )} cheaper than highest seller</div>`
+                  : ""
+              }
+            </div>
+            <div class="mono" style="font-size:21px;font-weight:800;">
+              ${formatMoney(finalDisplayTotal, currency)}
+            </div>
+          </div>
+        </div>
+
+        <!-- Card 2: Delivery, Reviews, Seller Trust & Terms -->
+        <div class="panel" style="padding:16px 18px;display:flex;flex-direction:column;gap:12px;">
+          <div class="panel-header" style="margin-bottom:0;">
+            <h3 class="panel-title">Delivery, Reviews &amp; Store Policy</h3>
+            <span class="pill pill-neutral mono">Score ${scored.total_score.toFixed(1)}/100</span>
+          </div>
+
+          <div style="display:flex;flex-direction:column;">
+            <div class="discount-row">
+              <span class="muted">Delivery Status</span>
+              <span class="pill ${scored.is_deliverable ? "pill-success" : "pill-danger"}">
+                ${
+                  scored.is_deliverable
+                    ? `✓ ${escapeHtml(scored.delivery_status_label || formatEta(eta))}`
+                    : `✕ ${escapeHtml(scored.delivery_status_label || "Not Deliverable")}`
+                }
+              </span>
+            </div>
+            <div class="discount-row">
+              <span class="muted">Cash on Delivery (COD)</span>
+              <span>${
+                scored.cod_available_at_location ? "✓ Available" : "✕ Unavailable at this PIN"
+              }</span>
+            </div>
+            <div class="discount-row">
+              <span class="muted">Return Policy</span>
+              <span>${o.return_days > 0 ? `${o.return_days}-day return / replacement` : "No returns"}</span>
+            </div>
+            <div class="discount-row">
+              <span class="muted">Warranty</span>
+              <span>${
+                o.warranty_months > 0 ? `${o.warranty_months} months manufacturer warranty` : "No brand warranty"
+              }</span>
+            </div>
+            <div class="discount-row">
+              <span class="muted">Product Rating</span>
+              <span><strong>${o.product_rating.toFixed(1)}★</strong> (${o.product_review_count.toLocaleString()} reviews)</span>
+            </div>
+            <div class="discount-row">
+              <span class="muted">Seller Trust Rating</span>
+              <span><strong>${o.dealer_rating.toFixed(1)}★</strong> (${o.dealer_review_count.toLocaleString()} seller reviews)</span>
+            </div>
+          </div>
+
+          <div class="score-bar-group">
+            <div class="score-bar-row">
+              <span class="muted" style="width:82px;">Price Value</span>
+              <div class="score-track"><div class="score-fill" style="width:${Math.round(
+                scored.cost_score
+              )}%"></div></div>
+              <span class="mono" style="width:36px;text-align:right;">${scored.cost_score.toFixed(0)}</span>
+            </div>
+            <div class="score-bar-row">
+              <span class="muted" style="width:82px;">Review Trust</span>
+              <div class="score-track"><div class="score-fill" style="width:${Math.round(
+                scored.review_trust_score
+              )}%;background:var(--success)"></div></div>
+              <span class="mono" style="width:36px;text-align:right;">${scored.review_trust_score.toFixed(0)}</span>
+            </div>
+          </div>
+
+          ${
+            o.notes
+              ? `<div class="alert alert-info" style="margin:0;"><strong>Seller Note:</strong> ${escapeHtml(
+                  o.notes
+                )}</div>`
+              : ""
+          }
+
+          ${
+            scored.why_reasons && scored.why_reasons.length
+              ? `
+            <div>
+              <div class="small" style="font-weight:700;margin-bottom:4px;">Why Ranked #${
+                scored.filtered_out ? "—" : scored.rank
+              }</div>
+              <ul class="why-list">
+                ${scored.why_reasons.map((r) => `<li>${escapeHtml(r)}</li>`).join("")}
+              </ul>
+            </div>
+          `
+              : ""
+          }
+        </div>
+      </div>
+
+      ${
+        altSellers.length > 0
+          ? `
+        <div>
+          <div class="small muted" style="font-weight:700;text-transform:uppercase;letter-spacing:0.05em;margin-bottom:8px;">
+            Compare Other Sellers &amp; Discounts (${altSellers.length})
+          </div>
+          <div class="alt-sellers-grid">
+            ${altSellers
+              .map((alt) => {
+                const ao = alt.offer;
+                return `
+                <div class="alt-seller-card" data-switch-offer="${escapeHtml(ao.id)}" role="button" tabindex="0">
+                  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                    <strong style="font-size:13px;">${escapeHtml(ao.site_name)}</strong>
+                    <strong class="mono" style="font-size:14px;">${formatMoney(alt.effective_unit_cost, currency)}</strong>
+                  </div>
+                  <div class="small muted" style="margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
+                    ${escapeHtml(ao.dealer_name)} · ${escapeHtml(formatEta(alt.location_adjusted_delivery_days))}
+                  </div>
+                  <div class="small" style="margin-top:4px;color:${
+                    ao.bank_discount > 0 ? "var(--success)" : "var(--text-subtle)"
+                  };">
+                    ${
+                      ao.bank_discount > 0
+                        ? `−${formatMoney(ao.bank_discount, currency)} bank offer`
+                        : `${ao.product_rating.toFixed(1)}★ · ${ao.return_days}d return`
+                    }
+                  </div>
+                </div>
+              `;
+              })
+              .join("")}
+          </div>
+        </div>
+      `
+          : ""
+      }
+    </div>
+  `;
+
+  container.querySelector("#btn-back-to-results").addEventListener("click", handlers.onBackToResults);
+  container.querySelector("#btn-detail-pin").addEventListener("click", () => handlers.onTogglePin(o.id));
+
+  const bankChk = container.querySelector("#chk-detail-bank-discount");
+  if (bankChk) {
+    bankChk.addEventListener("change", (e) => handlers.onToggleBankDiscount(e.target.checked));
+  }
+
+  container.querySelectorAll("[data-switch-offer]").forEach((card) => {
+    const open = () => handlers.onSelectOffer(card.dataset.switchOffer);
+    card.addEventListener("click", open);
+    card.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        open();
+      }
+    });
+  });
+}

@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import ipaddress
 import re
 from dataclasses import dataclass
-from typing import Optional
+from typing import Any, Optional
+
+import httpx
 
 from app.models import DealerOffer, DeliveryLocation
 
@@ -87,6 +90,20 @@ _KNOWN_PIN_PREFIXES: list[tuple[str, str, str, str, str]] = [
     ("19", "Jammu & Kashmir", "J&K", "tier3_remote", "north"),
     ("17", "Himachal Pradesh", "HP", "tier3_remote", "north"),
     ("737", "Sikkim", "Sikkim", "tier3_remote", "northeast"),
+    ("313", "Udaipur", "Rajasthan", "tier2", "north"),
+    ("248", "Dehradun", "Uttarakhand", "tier2", "north"),
+    ("208", "Kanpur", "Uttar Pradesh", "tier2", "north"),
+    ("221", "Varanasi", "Uttar Pradesh", "tier2", "north"),
+    ("282", "Agra", "Uttar Pradesh", "tier2", "north"),
+    ("141", "Ludhiana", "Punjab", "tier2", "north"),
+    ("143", "Amritsar", "Punjab", "tier2", "north"),
+    ("462", "Bhopal", "Madhya Pradesh", "tier2", "central"),
+    ("641", "Coimbatore", "Tamil Nadu", "tier2", "south"),
+    ("695", "Thiruvananthapuram", "Kerala", "tier2", "south"),
+    ("530", "Visakhapatnam", "Andhra Pradesh", "tier2", "south"),
+    ("520", "Vijayawada", "Andhra Pradesh", "tier2", "south"),
+    ("492", "Raipur", "Chhattisgarh", "tier2", "central"),
+    ("834", "Ranchi", "Jharkhand", "tier2", "east"),
 ]
 
 _PIN_FIRST_DIGIT_REGION: dict[str, tuple[str, str]] = {
@@ -269,3 +286,300 @@ def evaluate_deliverability(
         label += f" (+₹{surcharge:.0f} remote shipping)"
 
     return True, label, eta, surcharge, cod_ok
+
+
+SITE_COVERAGE_RULES: dict[str, tuple[tuple[str, ...], tuple[str, ...], str]] = {
+    "vijay_sales": (("metro", "tier2"), ("west", "north", "hyderabad"), "West, North & Hyderabad only"),
+    "zepto": (("metro",), (), "Metro PINs only (10–30 min dark stores)"),
+    "blinkit": (("metro", "tier2"), (), "Metro & Tier-2 cities only"),
+    "swiggy_instamart": (("metro", "tier2"), (), "Metro & Tier-2 cities only"),
+    "bigbasket": (("metro", "tier2"), (), "Metro & Tier-2 cities only"),
+    "croma": (("metro", "tier2"), (), "Metro & Tier-2 cities only"),
+    "reliance_digital": (("metro", "tier2"), (), "Metro & Tier-2 cities only"),
+    "tata_cliq": (("metro", "tier2"), (), "Metro & Tier-2 cities only"),
+    "jiomart": (("metro", "tier2"), (), "Metro & Tier-2 cities only"),
+}
+
+_QUICK_COMMERCE_IDS = {"zepto", "blinkit", "swiggy_instamart", "bigbasket"}
+
+
+def get_site_coverage(site_id: str) -> tuple[list[str], list[str]]:
+    """Return default (serviceable_zones, serviceable_regions) for a built-in site."""
+    rule = SITE_COVERAGE_RULES.get(site_id)
+    if not rule:
+        return ["metro", "tier2", "tier3_remote"], []
+    return list(rule[0]), list(rule[1])
+
+
+def evaluate_site_serviceability(
+    site_id: str,
+    location: ResolvedLocation,
+) -> tuple[bool, str]:
+    """Determine whether a website delivers to `location` and provide a concise note."""
+    rule = SITE_COVERAGE_RULES.get(site_id)
+    if not location.is_specified:
+        if rule:
+            return True, rule[2]
+        return True, "Pan-India delivery"
+
+    if rule:
+        zones, regions, reason = rule
+        if zones and location.zone not in zones:
+            return False, reason
+        if regions:
+            city_key = location.city.lower()
+            allowed = {r.lower() for r in regions}
+            if location.region.lower() not in allowed and city_key not in allowed:
+                return False, reason
+
+    if site_id in _QUICK_COMMERCE_IDS:
+        return True, ("10–30 min delivery" if location.zone == "metro" else "Same-day / 1d")
+    return True, f"Delivers to {location.city}"
+
+
+_PIN_LOOKUP_CACHE: dict[str, tuple[str, str, str, str]] = {}
+
+
+def _extract_valid_indian_pin(raw: str) -> str:
+    digits = re.sub(r"\D", "", raw or "")
+    if re.fullmatch(r"[1-8]\d{5}", digits):
+        return digits
+    match = re.search(r"\b([1-8]\d{5})\b", raw or "")
+    return match.group(1) if match else ""
+
+
+def _has_specific_pin_prefix(pin6: str) -> bool:
+    return any(pin6.startswith(prefix) for prefix, *_ in _KNOWN_PIN_PREFIXES)
+
+
+def _is_global_ip(ip_str: str) -> bool:
+    if not ip_str:
+        return False
+    try:
+        ip_obj = ipaddress.ip_address(ip_str.strip())
+        return ip_obj.is_global
+    except ValueError:
+        return False
+
+
+def _clean_district_name(raw_name: str) -> str:
+    cleaned = re.sub(r"\s+District$", "", (raw_name or "").strip(), flags=re.IGNORECASE)
+    if cleaned.lower() == "bangalore":
+        return "Bengaluru"
+    return cleaned
+
+
+async def resolve_pincode_async(
+    pincode: str,
+    http_client: Optional[httpx.AsyncClient] = None,
+) -> ResolvedLocation:
+    """Resolve an Indian 6-digit PIN code, enriching unknown prefixes via India Post if online."""
+    pin6 = _extract_valid_indian_pin(pincode)
+    if not pin6:
+        return resolve_location(DeliveryLocation(pincode=(pincode or "").strip()))
+
+    local_resolved = resolve_location(DeliveryLocation(pincode=pin6))
+    if _has_specific_pin_prefix(pin6):
+        return local_resolved
+
+    cached = _PIN_LOOKUP_CACHE.get(pin6)
+    if cached:
+        city, state, zone, region = cached
+        return ResolvedLocation(
+            raw_input=pin6,
+            pincode=pin6,
+            city=city,
+            state=state,
+            zone=zone,
+            region=region,
+            label=f"{city} ({pin6}) · {_ZONE_LABEL[zone]}",
+            is_specified=True,
+        )
+
+    own_client = http_client is None
+    client = http_client or httpx.AsyncClient(timeout=2.5)
+    try:
+        resp = await client.get(
+            f"https://api.postalpincode.in/pincode/{pin6}",
+            headers={"User-Agent": "ShopEasy/1.0"},
+        )
+        if resp.status_code == 200:
+            payload = resp.json()
+            if isinstance(payload, list) and payload and payload[0].get("Status") == "Success":
+                offices = payload[0].get("PostOffice") or []
+                if offices and isinstance(offices[0], dict):
+                    po = offices[0]
+                    district = _clean_district_name(
+                        str(po.get("District") or po.get("Block") or po.get("Region") or "")
+                    )
+                    state = str(po.get("State") or local_resolved.state).strip()
+                    if district:
+                        city_known = _KNOWN_CITIES.get(district.lower())
+                        zone = city_known[3] if city_known else local_resolved.zone
+                        region = city_known[4] if city_known else local_resolved.region
+                        city = city_known[1] if city_known else district
+                        if len(_PIN_LOOKUP_CACHE) < 500:
+                            _PIN_LOOKUP_CACHE[pin6] = (city, state, zone, region)
+                        return ResolvedLocation(
+                            raw_input=pin6,
+                            pincode=pin6,
+                            city=city,
+                            state=state,
+                            zone=zone,
+                            region=region,
+                            label=f"{city} ({pin6}) · {_ZONE_LABEL[zone]}",
+                            is_specified=True,
+                        )
+    except Exception:
+        pass
+    finally:
+        if own_client:
+            await client.aclose()
+
+    return local_resolved
+
+
+async def detect_location(
+    lat: Optional[float] = None,
+    lon: Optional[float] = None,
+    mode: str = "auto",
+    client_ip: str = "",
+    http_client: Optional[httpx.AsyncClient] = None,
+) -> dict[str, Any]:
+    """
+    Auto-detect Indian PIN code & city.
+    Uses OpenStreetMap Nominatim reverse geocoding when GPS lat/lon is supplied,
+    with automatic fallback to zero-key public IP geolocation.
+    """
+    own_client = http_client is None
+    client = http_client or httpx.AsyncClient(timeout=3.5)
+    outside_india = False
+
+    try:
+        # 1. GPS reverse geocoding (exact PIN code from coordinates)
+        if mode != "ip" and lat is not None and lon is not None:
+            try:
+                resp = await client.get(
+                    "https://nominatim.openstreetmap.org/reverse",
+                    params={
+                        "format": "jsonv2",
+                        "lat": f"{lat:.6f}",
+                        "lon": f"{lon:.6f}",
+                        "addressdetails": "1",
+                        "accept-language": "en",
+                    },
+                    headers={"User-Agent": "ShopEasy/1.0 (local comparison app)"},
+                )
+                if resp.status_code == 200:
+                    data = resp.json()
+                    addr = data.get("address") or {}
+                    cc = str(addr.get("country_code") or "").lower()
+                    if cc and cc != "in":
+                        outside_india = True
+                    else:
+                        pin = _extract_valid_indian_pin(str(addr.get("postcode") or ""))
+                        city = _clean_district_name(
+                            str(
+                                addr.get("city")
+                                or addr.get("town")
+                                or addr.get("village")
+                                or addr.get("suburb")
+                                or addr.get("city_district")
+                                or addr.get("state_district")
+                                or addr.get("county")
+                                or ""
+                            )
+                        )
+                        if pin or city:
+                            resolved = (
+                                await resolve_pincode_async(pin, http_client=client)
+                                if pin and not city
+                                else resolve_location(DeliveryLocation(pincode=pin, city=city))
+                            )
+                            return {
+                                "detected": True,
+                                "source": "gps",
+                                "pincode": resolved.pincode,
+                                "city": resolved.city,
+                                "state": resolved.state,
+                                "zone": resolved.zone,
+                                "label": resolved.label,
+                            }
+            except Exception:
+                pass
+
+        if mode == "gps":
+            return {
+                "detected": False,
+                "source": "gps",
+                "reason": "outside_india" if outside_india else "unavailable",
+                "pincode": "",
+                "city": "",
+                "state": "",
+                "zone": "",
+                "label": "All India",
+                "message": (
+                    "Detected location is outside India. Please enter a 6-digit Indian PIN code."
+                    if outside_india
+                    else "Could not reverse-geocode GPS coordinates. Please enter your 6-digit PIN code."
+                ),
+            }
+
+        # 2. Passive / Fallback IP-based geolocation
+        ip_suffix = client_ip.strip() if _is_global_ip(client_ip) else ""
+        ip_endpoints = [
+            (f"https://ipwho.is/{ip_suffix}", "ipwho"),
+            (f"https://ipapi.co/{ip_suffix}/json/" if ip_suffix else "https://ipapi.co/json/", "ipapi"),
+        ]
+        for url, provider in ip_endpoints:
+            try:
+                resp = await client.get(url, headers={"User-Agent": "ShopEasy/1.0"})
+                if resp.status_code != 200:
+                    continue
+                data = resp.json()
+                if provider == "ipwho" and data.get("success") is False:
+                    continue
+                cc = str(data.get("country_code") or "").upper()
+                if cc and cc != "IN":
+                    outside_india = True
+                    continue
+                pin = _extract_valid_indian_pin(str(data.get("postal") or ""))
+                city = _clean_district_name(str(data.get("city") or ""))
+                region = str(data.get("region") or "").strip()
+                if pin or city:
+                    resolved = (
+                        await resolve_pincode_async(pin, http_client=client)
+                        if pin and not city
+                        else resolve_location(DeliveryLocation(pincode=pin, city=city))
+                    )
+                    if resolved.pincode or resolved.city:
+                        return {
+                            "detected": True,
+                            "source": "ip",
+                            "pincode": resolved.pincode,
+                            "city": resolved.city,
+                            "state": resolved.state or region,
+                            "zone": resolved.zone,
+                            "label": resolved.label,
+                        }
+            except Exception:
+                continue
+
+        return {
+            "detected": False,
+            "source": "none",
+            "reason": "outside_india" if outside_india else "unavailable",
+            "pincode": "",
+            "city": "",
+            "state": "",
+            "zone": "",
+            "label": "All India",
+            "message": (
+                "Detected network location is outside India. Please enter a 6-digit Indian PIN code."
+                if outside_india
+                else "Could not auto-detect location. Please enter your 6-digit PIN code."
+            ),
+        }
+    finally:
+        if own_client:
+            await client.aclose()

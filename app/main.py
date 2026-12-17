@@ -27,6 +27,12 @@ from app.config import APP_NAME, DB_PATH, HOST, PORT, SCORING_PRESETS
 from app.connectors.demo_catalog import SAMPLE_BASKETS, get_catalog_suggestions
 from app.connectors.url_metadata import parse_product_url
 from app.db import Database
+from app.engine.location import (
+    detect_location,
+    evaluate_site_serviceability,
+    resolve_location,
+    resolve_pincode_async,
+)
 from app.engine.matcher import normalize_text
 from app.models import (
     ChatRequest,
@@ -35,6 +41,7 @@ from app.models import (
     CustomOfferCreate,
     CustomSiteCreate,
     DealerOffer,
+    DeliveryLocation,
     GoogleIdTokenRequest,
     ParseUrlRequest,
     RescoreRequest,
@@ -77,6 +84,7 @@ def create_app(
     db_path: Path | str = DB_PATH,
     google_http_client: Optional[httpx.AsyncClient] = None,
     llm_http_client: Optional[httpx.AsyncClient] = None,
+    location_http_client: Optional[httpx.AsyncClient] = None,
 ) -> web.Application:
     db = Database(db_path)
     service = ComparisonService(db)
@@ -242,10 +250,97 @@ def create_app(
             db.set_user_preference(user.id, "currency", payload.currency.strip().upper()[:6])
         return web.json_response({"preferences": db.get_user_preferences(user.id)})
 
+    # --- Location Resolution & Auto-Detection ---
+    async def resolve_location_endpoint(request: web.Request) -> web.Response:
+        pin = request.query.get("pincode", "").strip()
+        if not pin:
+            resolved = resolve_location(None)
+            return web.json_response(
+                {
+                    "pincode": "",
+                    "city": "",
+                    "state": "",
+                    "zone": resolved.zone,
+                    "region": resolved.region,
+                    "label": "All India",
+                    "is_specified": False,
+                }
+            )
+        resolved = await resolve_pincode_async(pin, http_client=location_http_client)
+        return web.json_response(
+            {
+                "pincode": resolved.pincode,
+                "city": resolved.city,
+                "state": resolved.state,
+                "zone": resolved.zone,
+                "region": resolved.region,
+                "label": resolved.label,
+                "is_specified": resolved.is_specified,
+            }
+        )
+
+    async def detect_location_endpoint(request: web.Request) -> web.Response:
+        lat_raw = request.query.get("lat", "").strip()
+        lon_raw = request.query.get("lon", "").strip()
+        mode = request.query.get("mode", "auto").strip().lower()
+        if mode not in {"auto", "gps", "ip"}:
+            mode = "auto"
+
+        lat: Optional[float] = None
+        lon: Optional[float] = None
+        if lat_raw or lon_raw:
+            if not (lat_raw and lon_raw):
+                return _json_error("Both lat and lon coordinates are required", 400)
+            try:
+                lat = float(lat_raw)
+                lon = float(lon_raw)
+            except ValueError:
+                return _json_error("Invalid latitude/longitude coordinates", 400)
+            if not (-90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0):
+                return _json_error("Latitude/longitude out of range", 400)
+
+        forwarded = request.headers.get("X-Forwarded-For", "").split(",")[0].strip()
+        client_ip = forwarded or (request.remote or "")
+        result = await detect_location(
+            lat=lat,
+            lon=lon,
+            mode=mode,
+            client_ip=client_ip,
+            http_client=location_http_client,
+        )
+        return web.json_response(result)
+
     # --- Sites ---
     async def list_sites(request: web.Request) -> web.Response:
         user = get_current_user(request, db)
-        return web.json_response({"sites": [s.model_dump() for s in db.list_sites(user.id)]})
+        pincode = request.query.get("pincode", "").strip()
+        city = request.query.get("city", "").strip()
+        if pincode or city:
+            if pincode and not city:
+                resolved = await resolve_pincode_async(pincode, http_client=location_http_client)
+            else:
+                resolved = resolve_location(DeliveryLocation(pincode=pincode, city=city))
+        else:
+            resolved = resolve_location(None)
+
+        sites_out = []
+        for s in db.list_sites(user.id):
+            deliverable, note = evaluate_site_serviceability(s.id, resolved)
+            if s.is_custom:
+                deliverable = True
+                note = "Custom store"
+            item = s.model_dump()
+            item["is_deliverable"] = deliverable
+            item["delivery_note"] = note
+            sites_out.append(item)
+
+        return web.json_response(
+            {
+                "sites": sites_out,
+                "resolved_location_label": resolved.label,
+                "deliverable_count": sum(1 for item in sites_out if item["is_deliverable"]),
+            }
+        )
 
     async def add_site(request: web.Request) -> web.Response:
         user = get_current_user(request, db)
@@ -484,6 +579,8 @@ def create_app(
     app.router.add_post("/api/auth/import-guest", import_guest_data)
     app.router.add_get("/api/preferences", get_preferences)
     app.router.add_post("/api/preferences", update_preferences)
+    app.router.add_get("/api/location/resolve", resolve_location_endpoint)
+    app.router.add_get("/api/location/detect", detect_location_endpoint)
     app.router.add_get("/api/sites", list_sites)
     app.router.add_post("/api/sites", add_site)
     app.router.add_delete("/api/sites/{site_id}", delete_site)

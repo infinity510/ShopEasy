@@ -14,7 +14,7 @@ from app.connectors.demo_catalog import DemoCatalogProvider
 from app.connectors.manual_store import ManualOfferProvider
 from app.connectors.serpapi_shopping import SerpApiShoppingProvider
 from app.db import Database
-from app.engine.location import resolve_location
+from app.engine.location import evaluate_site_serviceability, resolve_location
 from app.engine.optimizer import optimize_basket
 from app.engine.scorer import score_product_offers
 from app.models import (
@@ -48,6 +48,7 @@ class ComparisonService:
         sources_used: set[str] = set()
         global_warnings: list[str] = []
         comparisons: list[ProductComparison] = []
+        resolved_loc = resolve_location(req.location)
 
         async def _evaluate_query(query):
             tasks = []
@@ -74,7 +75,9 @@ class ComparisonService:
                     matched_title = res.matched_title or matched_title
                 for sid in res.suggested_sites:
                     if sid not in suggested_sites:
-                        suggested_sites.append(sid)
+                        can_ship, _ = evaluate_site_serviceability(sid, resolved_loc)
+                        if can_ship:
+                            suggested_sites.append(sid)
                 for offer in res.offers:
                     if offer.id not in seen_ids:
                         seen_ids.add(offer.id)
@@ -108,7 +111,6 @@ class ComparisonService:
         comparison_id = f"cmp_{uuid.uuid4().hex[:10]}"
         created_at = datetime.now(timezone.utc).isoformat()
         currency = self.db.get_user_preferences(user_id).get("currency") or "INR"
-        resolved_loc = resolve_location(req.location)
 
         response = ComparisonResponse(
             comparison_id=comparison_id,
@@ -162,7 +164,11 @@ class ComparisonService:
                     filters=filters,
                     warnings=[],
                     location=active_location,
-                    suggested_sites=prod.suggested_sites,
+                    suggested_sites=[
+                        sid
+                        for sid in prod.suggested_sites
+                        if evaluate_site_serviceability(sid, resolved_loc)[0]
+                    ],
                 )
             )
 

@@ -13,15 +13,7 @@ function _formatMessageHtml(text) {
 }
 
 export function renderChatWidget(container, state, handlers) {
-  const { chat, settings } = state;
-
-  const llmBadgeText = settings?.has_gemini_key
-    ? "Gemini Free LLM"
-    : settings?.has_groq_key
-    ? "Groq Free LLM"
-    : settings?.ollama_model
-    ? `Ollama (${settings.ollama_model})`
-    : chat.lastProviderLabel || "Built-in Assistant";
+  const { chat } = state;
 
   if (!chat.open) {
     container.innerHTML = `
@@ -39,14 +31,9 @@ export function renderChatWidget(container, state, handlers) {
       <div class="chat-header">
         <div>
           <div style="font-weight:700;font-size:14px;">ShopEasy AI</div>
-          <div class="small muted">${escapeHtml(llmBadgeText)}</div>
+          <div class="small muted">Shopping Assistant</div>
         </div>
-        <div style="display:flex;align-items:center;gap:4px;">
-          <button id="btn-chat-setup-llm" class="btn btn-ghost btn-sm" type="button" title="Configure Free Gemini, Groq, or Ollama LLM">
-            Free LLM ⚙
-          </button>
-          <button id="btn-close-chat" class="btn btn-ghost btn-sm" type="button" aria-label="Close chat">✕</button>
-        </div>
+        <button id="btn-close-chat" class="btn btn-ghost btn-sm" type="button" aria-label="Close chat">✕</button>
       </div>
 
       <div class="chat-messages" id="chat-messages-scroll">
@@ -84,7 +71,6 @@ export function renderChatWidget(container, state, handlers) {
   scrollBox.scrollTop = scrollBox.scrollHeight;
 
   container.querySelector("#btn-close-chat").addEventListener("click", handlers.onToggleChat);
-  container.querySelector("#btn-chat-setup-llm").addEventListener("click", handlers.onOpenLlmSettings);
 
   container.querySelectorAll(".chat-quick-btn").forEach((btn) => {
     btn.addEventListener("click", () => {

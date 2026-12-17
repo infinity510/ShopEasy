@@ -1,4 +1,5 @@
 import { escapeHtml } from "../utils.js";
+import { formatLocationStatus } from "./productQueue.js";
 
 const POPULAR_IDS = [
   "flipkart",
@@ -12,28 +13,43 @@ const POPULAR_IDS = [
 ];
 
 export function renderSitesPage(container, state, handlers) {
-  const { sites, selectedSites, showAddSiteForm, products, location, isComparing } = state;
+  const {
+    sites,
+    selectedSites,
+    showAddSiteForm,
+    showUnavailableSites,
+    products,
+    location,
+    locationMeta,
+    isComparing,
+  } = state;
   const selectedSet = new Set(selectedSites);
-  const locText =
-    location.city && location.pincode
-      ? `${location.city} (${location.pincode})`
-      : location.city || location.pincode || "All India";
+  const locText = formatLocationStatus(location, locationMeta);
+  const hasSpecificLoc = Boolean(location?.pincode || location?.city);
+
+  const deliverableSites = sites.filter((s) => s.is_deliverable !== false);
+  const unavailableSites = sites.filter((s) => s.is_deliverable === false);
 
   const categories = ["Marketplace", "Quick Commerce", "Electronics", "Fashion & Beauty", "Custom"];
   const grouped = categories
     .map((cat) => ({
       cat,
-      items: sites.filter((s) => (s.category || (s.is_custom ? "Custom" : "Marketplace")) === cat),
+      items: deliverableSites.filter(
+        (s) => (s.category || (s.is_custom ? "Custom" : "Marketplace")) === cat
+      ),
     }))
     .filter((g) => g.items.length > 0);
+
+  const hasQcom = deliverableSites.some((s) => s.category === "Quick Commerce");
+  const hasElec = deliverableSites.some((s) => s.category === "Electronics");
 
   container.innerHTML = `
     <div class="center-card wide-card">
       <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:14px;">
-        <button id="btn-back-search" class="btn btn-ghost btn-sm" type="button">← Edit Products &amp; Location</button>
+        <button id="btn-back-search" class="btn btn-ghost btn-sm" type="button">← Edit Products &amp; PIN</button>
         <div style="display:flex;gap:6px;flex-wrap:wrap;">
           ${products.map((p) => `<span class="pill pill-info">${escapeHtml(p.name)} ×${p.quantity}</span>`).join("")}
-          <span class="pill pill-success">📍 ${escapeHtml(locText)}</span>
+          <span class="pill ${hasSpecificLoc ? "pill-success" : "pill-neutral"}">📍 ${escapeHtml(locText)}</span>
         </div>
       </div>
 
@@ -41,14 +57,26 @@ export function renderSitesPage(container, state, handlers) {
         <div>
           <h2 class="hero-title" style="font-size:23px;">Select Websites to Compare</h2>
           <p class="hero-subtitle" style="margin-bottom:0;">
-            Choose Indian marketplaces, 10–30 min quick-commerce apps, electronics chains, or fashion stores.
+            ${
+              hasSpecificLoc
+                ? `Showing ${deliverableSites.length} of ${sites.length} stores delivering to ${escapeHtml(locText)}.`
+                : `All ${sites.length} supported marketplaces, quick-commerce apps, electronics &amp; fashion stores.`
+            }
           </p>
         </div>
         <div style="display:flex;gap:6px;flex-wrap:wrap;">
-          <button id="btn-sites-all" class="btn btn-secondary btn-sm" type="button">All (${sites.length})</button>
+          <button id="btn-sites-all" class="btn btn-secondary btn-sm" type="button">All Available (${deliverableSites.length})</button>
           <button id="btn-sites-popular" class="btn btn-secondary btn-sm" type="button">Popular</button>
-          <button id="btn-sites-qcom" class="btn btn-secondary btn-sm" type="button">Quick Commerce</button>
-          <button id="btn-sites-elec" class="btn btn-secondary btn-sm" type="button">Electronics</button>
+          ${
+            hasQcom
+              ? `<button id="btn-sites-qcom" class="btn btn-secondary btn-sm" type="button">Quick Commerce</button>`
+              : ""
+          }
+          ${
+            hasElec
+              ? `<button id="btn-sites-elec" class="btn btn-secondary btn-sm" type="button">Electronics</button>`
+              : ""
+          }
           <button id="btn-toggle-add-site" class="btn btn-ghost btn-sm" type="button">+ Custom Store</button>
         </div>
       </div>
@@ -64,6 +92,7 @@ export function renderSitesPage(container, state, handlers) {
             ${items
               .map((site) => {
                 const active = selectedSet.has(site.id);
+                const subNote = site.delivery_note ? `${site.domain} · ${site.delivery_note}` : site.domain;
                 return `
                 <div class="store-tile ${active ? "active" : ""}" data-site-id="${escapeHtml(
                   site.id
@@ -72,7 +101,7 @@ export function renderSitesPage(container, state, handlers) {
                     <span class="site-dot" style="background:${escapeHtml(site.color)}"></span>
                     <div style="min-width:0;">
                       <div style="font-weight:700;font-size:13px;">${escapeHtml(site.name)}</div>
-                      <div class="small muted">${escapeHtml(site.domain)}</div>
+                      <div class="small muted" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(subNote)}</div>
                     </div>
                   </div>
                   <span style="font-weight:800;color:${active ? "var(--primary)" : "var(--text-subtle)"};">
@@ -87,6 +116,35 @@ export function renderSitesPage(container, state, handlers) {
       `
         )
         .join("")}
+
+      ${
+        unavailableSites.length > 0
+          ? `
+        <div style="margin-bottom:14px;padding:10px 12px;border:1px dashed var(--border-strong);border-radius:var(--radius-sm);background:var(--surface-alt);">
+          <button id="btn-toggle-unavailable-sites" class="btn btn-ghost btn-sm" type="button" style="padding:2px 4px;">
+            ${showUnavailableSites ? "▾" : "▸"} ${unavailableSites.length} store(s) unavailable for ${escapeHtml(locText)}
+          </button>
+          ${
+            showUnavailableSites
+              ? `
+            <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;">
+              ${unavailableSites
+                .map(
+                  (s) => `
+                <span class="pill pill-neutral" title="${escapeHtml(s.delivery_note || "Not deliverable")}">
+                  ✕ ${escapeHtml(s.name)} — ${escapeHtml(s.delivery_note || "Unavailable")}
+                </span>
+              `
+                )
+                .join("")}
+            </div>
+          `
+              : ""
+          }
+        </div>
+      `
+          : ""
+      }
 
       ${
         showAddSiteForm
@@ -127,17 +185,32 @@ export function renderSitesPage(container, state, handlers) {
   });
 
   container.querySelector("#btn-sites-all").addEventListener("click", () => {
-    handlers.onSetSites(sites.map((s) => s.id));
+    handlers.onSetSites(deliverableSites.map((s) => s.id));
   });
   container.querySelector("#btn-sites-popular").addEventListener("click", () => {
-    handlers.onSetSites(POPULAR_IDS.filter((id) => sites.some((s) => s.id === id)));
+    const picked = POPULAR_IDS.filter((id) => deliverableSites.some((s) => s.id === id));
+    handlers.onSetSites(picked.length ? picked : deliverableSites.slice(0, 4).map((s) => s.id));
   });
-  container.querySelector("#btn-sites-qcom").addEventListener("click", () => {
-    handlers.onSetSites(sites.filter((s) => s.category === "Quick Commerce").map((s) => s.id));
-  });
-  container.querySelector("#btn-sites-elec").addEventListener("click", () => {
-    handlers.onSetSites(sites.filter((s) => s.category === "Electronics").map((s) => s.id));
-  });
+  const qcomBtn = container.querySelector("#btn-sites-qcom");
+  if (qcomBtn) {
+    qcomBtn.addEventListener("click", () => {
+      handlers.onSetSites(
+        deliverableSites.filter((s) => s.category === "Quick Commerce").map((s) => s.id)
+      );
+    });
+  }
+  const elecBtn = container.querySelector("#btn-sites-elec");
+  if (elecBtn) {
+    elecBtn.addEventListener("click", () => {
+      handlers.onSetSites(
+        deliverableSites.filter((s) => s.category === "Electronics").map((s) => s.id)
+      );
+    });
+  }
+  const unavailBtn = container.querySelector("#btn-toggle-unavailable-sites");
+  if (unavailBtn) {
+    unavailBtn.addEventListener("click", handlers.onToggleUnavailableSites);
+  }
   container.querySelector("#btn-toggle-add-site").addEventListener("click", handlers.onToggleAddSiteForm);
 
   if (showAddSiteForm) {

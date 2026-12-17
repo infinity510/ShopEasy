@@ -1,22 +1,43 @@
 import { apiFetch, escapeHtml } from "../utils.js";
 
-const QUICK_LOCATIONS = [
-  { label: "Bengaluru (560001)", city: "Bengaluru", pincode: "560001" },
-  { label: "Mumbai (400001)", city: "Mumbai", pincode: "400001" },
-  { label: "Delhi (110001)", city: "New Delhi", pincode: "110001" },
-  { label: "Kolkata (700001)", city: "Kolkata", pincode: "700001" },
-  { label: "Jaipur (302001)", city: "Jaipur", pincode: "302001" },
-  { label: "Shillong (793001)", city: "Shillong", pincode: "793001" },
-];
+export function formatLocationStatus(location, meta) {
+  if (meta && meta.label && (location?.pincode || location?.city)) {
+    return meta.label;
+  }
+  if (location?.city && location?.pincode) {
+    return `${location.city} (${location.pincode})`;
+  }
+  if (location?.pincode) {
+    return `PIN ${location.pincode}`;
+  }
+  if (location?.city) {
+    return location.city;
+  }
+  return "All India";
+}
+
+export function formatLocationHelper(location, meta) {
+  if (!(location?.pincode || location?.city)) {
+    return "Optional — detect or type a 6-digit PIN code to check delivery & ETA (blank searches All India).";
+  }
+  if (meta?.source === "gps") {
+    return "Detected from your device GPS location.";
+  }
+  if (meta?.source === "ip") {
+    return "Auto-detected from network location. Click Detect Location for GPS accuracy or edit PIN.";
+  }
+  return "Checks dealer deliverability, quick-commerce availability & ETA for this PIN code.";
+}
 
 export function renderSearchPage(container, state, handlers) {
-  const { products, location, sampleBaskets, isComparing } = state;
+  const { products, location, locationMeta, isDetectingLocation, sampleBaskets, isComparing } = state;
+  const hasLoc = Boolean(location?.city || location?.pincode);
 
   container.innerHTML = `
     <div class="center-card">
       <h2 class="hero-title">What would you like to buy?</h2>
       <p class="hero-subtitle">
-        Enter one or more products and your delivery location to compare websites, dealers, reviews, and landed cost.
+        Enter one or more products and your delivery PIN code to compare websites, dealers, reviews, and landed cost.
       </p>
 
       <div class="step-block">
@@ -31,7 +52,7 @@ export function renderSearchPage(container, state, handlers) {
 
         <form id="add-product-form" class="search-row" autocomplete="off">
           <div class="autocomplete-wrap">
-            <input id="prod-name-input" class="input" type="text" placeholder="Search product (e.g. iPhone 16, Sony XM5, Headphones, Laptop)..." />
+            <input id="prod-name-input" class="input" type="text" placeholder="Search product (e.g. rice, tshirt, shoes, iphone, laptop)..." />
             <div id="prod-suggestions" class="suggestions-menu" hidden></div>
           </div>
           <input id="prod-qty-input" class="input" type="number" min="1" max="50" value="1" title="Quantity" />
@@ -61,42 +82,43 @@ export function renderSearchPage(container, state, handlers) {
 
       <div class="step-block">
         <div class="step-block-label">
-          <span>Delivery Location (Checks Deliverability &amp; ETA)</span>
-          <span id="loc-status-pill" class="pill ${
-            location.city || location.pincode ? "pill-success" : "pill-neutral"
-          }">
-            ${escapeHtml(
-              location.city && location.pincode
-                ? `${location.city} (${location.pincode})`
-                : location.city || location.pincode || "All India"
-            )}
+          <span>Delivery PIN Code</span>
+          <span id="loc-status-pill" class="pill ${hasLoc ? "pill-success" : "pill-neutral"}">
+            ${escapeHtml(formatLocationStatus(location, locationMeta))}
           </span>
         </div>
 
-        <div class="form-grid-2">
-          <div>
-            <label class="field-label" for="loc-pincode">PIN Code (6 digits)</label>
-            <input id="loc-pincode" class="input" type="text" maxlength="6" placeholder="e.g. 560001" value="${escapeHtml(
-              location.pincode || ""
-            )}" />
-          </div>
-          <div>
-            <label class="field-label" for="loc-city">City / Area</label>
-            <input id="loc-city" class="input" type="text" placeholder="e.g. Bengaluru" value="${escapeHtml(
-              location.city || ""
-            )}" />
-          </div>
+        <div class="pincode-row">
+          <input
+            id="loc-pincode"
+            class="input"
+            type="text"
+            inputmode="numeric"
+            maxlength="6"
+            placeholder="Enter 6-digit PIN code (or auto-detect)"
+            value="${escapeHtml(location.pincode || "")}"
+          />
+          <button
+            id="btn-detect-loc"
+            class="btn btn-secondary"
+            type="button"
+            ${isDetectingLocation ? "disabled" : ""}
+          >
+            ${isDetectingLocation ? "Detecting..." : "Detect Location"}
+          </button>
+          <button
+            id="btn-clear-loc"
+            class="btn btn-ghost btn-sm"
+            type="button"
+            title="Clear PIN code (All India)"
+            ${hasLoc ? "" : "hidden"}
+          >
+            Clear
+          </button>
         </div>
 
-        <div class="sample-baskets" style="margin-top:10px;">
-          ${QUICK_LOCATIONS.map(
-            (loc) => `
-            <button class="chip-btn quick-loc-btn" type="button" data-city="${escapeHtml(
-              loc.city
-            )}" data-pin="${escapeHtml(loc.pincode)}">${escapeHtml(loc.label)}</button>
-          `
-          ).join("")}
-          <button class="chip-btn" id="btn-clear-loc" type="button">All India</button>
+        <div id="loc-helper-text" class="small muted" style="margin-top:6px;">
+          ${escapeHtml(formatLocationHelper(location, locationMeta))}
         </div>
       </div>
 
@@ -104,7 +126,7 @@ export function renderSearchPage(container, state, handlers) {
         <button id="btn-quick-compare" class="btn btn-secondary" type="button" ${
           isComparing ? "disabled" : ""
         }>
-          Skip &amp; Compare on Popular Sites
+          Compare All Available Stores
         </button>
         <button id="btn-next-sites" class="btn btn-primary btn-lg" type="button" ${
           isComparing ? "disabled" : ""
@@ -136,32 +158,29 @@ export function renderSearchPage(container, state, handlers) {
   `;
 
   const pinEl = container.querySelector("#loc-pincode");
-  const cityEl = container.querySelector("#loc-city");
-  const locPill = container.querySelector("#loc-status-pill");
+  const detectBtn = container.querySelector("#btn-detect-loc");
+  const clearBtn = container.querySelector("#btn-clear-loc");
   let locTimer = null;
-  const triggerLocUpdate = () => {
-    const nextLoc = {
-      pincode: pinEl.value.trim(),
-      city: cityEl.value.trim(),
-    };
-    locPill.textContent =
-      nextLoc.city && nextLoc.pincode
-        ? `${nextLoc.city} (${nextLoc.pincode})`
-        : nextLoc.city || nextLoc.pincode || "All India";
-    locPill.className = `pill ${nextLoc.city || nextLoc.pincode ? "pill-success" : "pill-neutral"}`;
-    clearTimeout(locTimer);
-    locTimer = setTimeout(() => handlers.onLocationChange(nextLoc, true), 260);
-  };
-  pinEl.addEventListener("input", triggerLocUpdate);
-  cityEl.addEventListener("input", triggerLocUpdate);
 
-  container.querySelectorAll(".quick-loc-btn").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      handlers.onLocationChange({ city: btn.dataset.city, pincode: btn.dataset.pin }, false);
-    });
+  pinEl.addEventListener("input", () => {
+    const cleaned = pinEl.value.replace(/\D/g, "").slice(0, 6);
+    if (pinEl.value !== cleaned) pinEl.value = cleaned;
+    clearTimeout(locTimer);
+    if (!cleaned) {
+      handlers.onPincodeInput("");
+      return;
+    }
+    if (cleaned.length === 6) {
+      handlers.onPincodeInput(cleaned);
+    } else {
+      locTimer = setTimeout(() => handlers.onPincodeInput(cleaned, { partial: true }), 80);
+    }
   });
-  container.querySelector("#btn-clear-loc").addEventListener("click", () => {
-    handlers.onLocationChange({ city: "", pincode: "" }, false);
+
+  detectBtn.addEventListener("click", handlers.onDetectLocation);
+  clearBtn.addEventListener("click", () => {
+    clearTimeout(locTimer);
+    handlers.onClearLocation();
   });
 
   // Autocomplete

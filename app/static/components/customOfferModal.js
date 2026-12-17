@@ -8,17 +8,17 @@ export function openCustomOfferModal(modalRoot, state, handlers) {
       <div class="modal-dialog" role="dialog" aria-modal="true" aria-label="Add Custom Dealer Offer">
         <div class="modal-header">
           <div>
-            <h2 class="modal-title">Add Custom Dealer Offer / Paste Product URL</h2>
+            <h2 class="modal-title">Add Seller Quote / Product Link</h2>
             <p class="small muted" style="margin:2px 0 0;">
-              Extract public metadata or manually enter a real dealer quote to compare alongside other stores.
+              Paste a store link to auto-fill price &amp; title, or enter a seller quote manually.
             </p>
           </div>
           <button id="btn-close-offer-modal" class="btn btn-ghost btn-sm" type="button">Close ✕</button>
         </div>
 
         <div style="display:flex;gap:8px;margin-bottom:10px;">
-          <input id="co-url-input" class="input" type="url" placeholder="Paste Flipkart / Amazon / Croma / any store URL (optional)" />
-          <button id="btn-parse-url" class="btn btn-secondary" type="button" style="white-space:nowrap;">Fetch URL Metadata</button>
+          <input id="co-url-input" class="input" type="url" placeholder="Paste Flipkart / Amazon / Myntra / any store link (optional)" />
+          <button id="btn-parse-url" class="btn btn-secondary" type="button" style="white-space:nowrap;">Auto-Fill Details</button>
         </div>
         <div id="co-url-status"></div>
 
@@ -152,7 +152,7 @@ export function openCustomOfferModal(modalRoot, state, handlers) {
     const url = modalRoot.querySelector("#co-url-input").value.trim();
     const statusBox = modalRoot.querySelector("#co-url-status");
     if (!url) return;
-    statusBox.innerHTML = `<div class="alert alert-info">Fetching public page metadata...</div>`;
+    statusBox.innerHTML = `<div class="alert alert-info">Reading product page details...</div>`;
     try {
       const res = await apiFetch("/api/offers/parse-url", {
         method: "POST",

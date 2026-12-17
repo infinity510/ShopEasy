@@ -75,5 +75,27 @@ async def test_rice_and_similar_keyword_searches_via_api(tmp_path: Path) -> None
         assert "zepto" in el_prod["suggested_sites"]
         assert "blinkit" in el_prod["suggested_sites"]
         assert "bigbasket" in el_prod["suggested_sites"]
+
+        # 4. Everyday fashion/accessory keywords ("tshirt", "jeans", "backpack") across deliverable sites
+        for kw in ("tshirt", "t-shirt", "jeans", "backpack"):
+            r_apparel = await client.post(
+                "/api/compare",
+                json={
+                    "products": [{"name": kw, "quantity": 1}],
+                    "selected_sites": [
+                        "flipkart",
+                        "amazon_in",
+                        "myntra",
+                        "ajio",
+                        "meesho",
+                        "zepto",
+                        "blinkit",
+                    ],
+                    "location": {"pincode": "560043", "city": "Bengaluru"},
+                },
+            )
+            assert r_apparel.status == 200
+            ap_data = await r_apparel.json()
+            assert ap_data["products"][0]["eligible_offers"] > 0, f"Expected matches for '{kw}'"
     finally:
         await client.close()

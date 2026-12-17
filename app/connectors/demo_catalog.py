@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from app.connectors.base import MarketplaceProvider, ProviderResult
+from app.engine.location import get_site_coverage
 from app.engine.matcher import match_score
 from app.models import DealerOffer, FulfillmentTier, MarketplaceInfo, ProductQuery
 
@@ -38,19 +39,14 @@ def _default_serviceability(spec: _OfferSpec, category: str) -> tuple[list[str],
     """Derive realistic zone & regional delivery coverage by site/dealer tier and category."""
     if spec.serviceable_regions or spec.serviceable_zones != ("metro", "tier2", "tier3_remote"):
         return list(spec.serviceable_zones), list(spec.serviceable_regions)
-    if spec.site_id == "vijay_sales":
-        return ["metro", "tier2"], ["west", "north", "hyderabad"]
-    if spec.site_id == "zepto":
-        return ["metro"], []
-    if spec.site_id in ("blinkit", "swiggy_instamart", "bigbasket"):
-        return ["metro", "tier2"], []
     if spec.tier == "third_party":
         return ["metro"], []
-    if spec.site_id in ("croma", "reliance_digital", "tata_cliq", "jiomart"):
-        return ["metro", "tier2"], []
+    zones, regions = get_site_coverage(spec.site_id)
+    if regions or zones != ["metro", "tier2", "tier3_remote"]:
+        return zones, regions
     if category in ("Television", "Home Appliances") and spec.tier == "verified_seller":
         return ["metro", "tier2"], []
-    return ["metro", "tier2", "tier3_remote"], []
+    return zones, regions
 
 
 @dataclass
@@ -610,6 +606,83 @@ _CATALOG: list[_CatalogProduct] = [
             _OfferSpec("snapdeal", "AudioDeals Value", "third_party", "3P Seller", 1199, 49, 0, "", 3.7, 95, 3.6, 220, 5, 3, 12),
         ],
     ),
+    _CatalogProduct(
+        key="uspa_cotton_tshirt",
+        title="U.S. Polo Assn. Pure Cotton Crew Neck T-Shirt",
+        brand="U.S. Polo Assn.",
+        category="Fashion",
+        aliases=["tshirt", "t-shirt", "t shirt", "cotton tshirt", "mens tshirt", "tee"],
+        mrp=1499,
+        offers=[
+            _OfferSpec("myntra", "U.S. Polo Assn. Official", "brand_official", "Myntra M-Express", 899, 0, 90, "10% ICICI/Kotak Card", 4.5, 16400, 4.7, 41200, 2, 14, 0),
+            _OfferSpec("ajio", "Reliance Brands Direct", "brand_official", "Ajio Assured", 849, 0, 50, "₹50 SBI Offer", 4.4, 9200, 4.5, 24100, 2, 15, 0),
+            _OfferSpec("amazon_in", "Cocoblu Retail", "platform_assured", "Amazon Prime", 879, 0, 0, "", 4.4, 14800, 4.6, 68500, 1, 10, 0),
+            _OfferSpec("flipkart", "SuperComNet Fashion", "platform_assured", "Flipkart Assured", 859, 0, 43, "5% Flipkart Axis", 4.4, 11200, 4.7, 94000, 2, 10, 0),
+            _OfferSpec("tata_cliq", "Tata CLiQ Fashion", "verified_seller", "Tata Verified", 929, 0, 0, "", 4.5, 1850, 4.4, 6200, 3, 14, 0),
+            _OfferSpec("zepto", "Zepto Style Essentials", "platform_assured", "15-Min Delivery", 999, 15, 0, "", 4.4, 740, 4.6, 11800, 0, 7, 0),
+            _OfferSpec("meesho", "Surat Apparel Mart", "verified_seller", "Meesho Mall", 699, 0, 0, "", 4.0, 2100, 4.0, 5400, 4, 7, 0),
+            _OfferSpec("snapdeal", "FashionDeals Hub", "third_party", "3P Seller", 649, 49, 0, "", 3.8, 120, 3.7, 310, 5, 5, 0),
+        ],
+    ),
+    _CatalogProduct(
+        key="levis_slim_tshirt",
+        title="Levi's Graphic Slim Fit Pure Cotton T-Shirt",
+        brand="Levi's",
+        category="Fashion",
+        aliases=["tshirt", "t-shirt", "t shirt", "levis tshirt", "tee", "casual tshirt"],
+        mrp=1399,
+        offers=[
+            _OfferSpec("myntra", "Levi's Official Store", "brand_official", "Myntra M-Express", 839, 0, 80, "10% HDFC Card", 4.6, 12100, 4.8, 41200, 2, 14, 0),
+            _OfferSpec("amazon_in", "Appario Retail Private Ltd", "platform_assured", "Amazon Prime", 799, 0, 0, "", 4.5, 18900, 4.8, 112000, 1, 10, 0),
+            _OfferSpec("flipkart", "SuperComNet Fashion", "platform_assured", "Flipkart Assured", 819, 0, 40, "5% Flipkart Axis", 4.5, 9400, 4.7, 94000, 2, 10, 0),
+            _OfferSpec("ajio", "Levi's India Official", "brand_official", "Ajio Assured", 849, 0, 50, "₹50 Instant", 4.5, 6300, 4.6, 24100, 2, 15, 0),
+            _OfferSpec("blinkit", "Blinkit Fashion Basic", "platform_assured", "20-Min Delivery", 949, 19, 0, "", 4.4, 520, 4.6, 15200, 0, 7, 0),
+        ],
+    ),
+    _CatalogProduct(
+        key="allen_solly_polo_tshirt",
+        title="Allen Solly Men's Regular Fit Cotton Polo T-Shirt",
+        brand="Allen Solly",
+        category="Fashion",
+        aliases=["tshirt", "t-shirt", "polo tshirt", "polo shirt", "shirt", "allen solly"],
+        mrp=1599,
+        offers=[
+            _OfferSpec("amazon_in", "Aditya Birla Fashion Official", "brand_official", "Amazon Prime", 959, 0, 50, "₹50 SBI Card", 4.5, 22400, 4.7, 54000, 1, 10, 0),
+            _OfferSpec("myntra", "Allen Solly Official", "brand_official", "Myntra M-Express", 949, 0, 95, "10% Kotak Card", 4.6, 14200, 4.8, 41200, 2, 14, 0),
+            _OfferSpec("flipkart", "RetailNet Fashion", "platform_assured", "Flipkart Assured", 979, 0, 0, "", 4.4, 8900, 4.6, 51200, 2, 10, 0),
+            _OfferSpec("ajio", "Aditya Birla Direct", "brand_official", "Ajio Assured", 929, 0, 0, "", 4.5, 5100, 4.5, 24100, 3, 15, 0),
+            _OfferSpec("meesho", "TrendWear Verified", "verified_seller", "Meesho Mall", 799, 0, 0, "", 4.1, 1420, 4.1, 4300, 4, 7, 0),
+        ],
+    ),
+    _CatalogProduct(
+        key="levis_511_jeans",
+        title="Levi's 511 Men's Slim Fit Stretch Jeans (Dark Indigo)",
+        brand="Levi's",
+        category="Fashion",
+        aliases=["jeans", "denim", "levis jeans", "trousers", "pants", "fashion"],
+        mrp=3299,
+        offers=[
+            _OfferSpec("myntra", "Levi's Official Store", "brand_official", "Myntra M-Express", 1979, 0, 150, "₹150 HDFC Off", 4.5, 28400, 4.8, 41200, 2, 14, 0),
+            _OfferSpec("amazon_in", "Appario Retail Private Ltd", "platform_assured", "Amazon Prime", 1899, 0, 100, "₹100 SBI Instant", 4.4, 34200, 4.8, 112000, 1, 10, 0),
+            _OfferSpec("ajio", "Levi's India Official", "brand_official", "Ajio Assured", 1949, 0, 150, "₹150 ICICI Off", 4.5, 11900, 4.6, 24100, 2, 15, 0),
+            _OfferSpec("flipkart", "SuperComNet Fashion", "platform_assured", "Flipkart Assured", 1929, 0, 96, "5% Flipkart Axis", 4.4, 15600, 4.7, 94000, 2, 10, 0),
+        ],
+    ),
+    _CatalogProduct(
+        key="american_tourister_backpack",
+        title="American Tourister Fizz 32L Laptop Backpack",
+        brand="American Tourister",
+        category="Accessories",
+        aliases=["backpack", "bag", "laptop bag", "college bag", "american tourister"],
+        mrp=2400,
+        offers=[
+            _OfferSpec("flipkart", "SuperComNet", "platform_assured", "Flipkart Assured", 1199, 0, 60, "5% Flipkart Axis", 4.4, 94200, 4.7, 94000, 1, 10, 12),
+            _OfferSpec("amazon_in", "Appario Retail Private Ltd", "platform_assured", "Amazon Prime", 1249, 0, 0, "", 4.4, 68400, 4.8, 112000, 1, 10, 12),
+            _OfferSpec("myntra", "Samsonite Official", "brand_official", "Myntra M-Express", 1299, 0, 100, "₹100 ICICI Off", 4.5, 5400, 4.7, 29000, 2, 10, 12),
+            _OfferSpec("zepto", "Zepto Everyday Bags", "platform_assured", "15-Min Delivery", 1349, 15, 0, "", 4.4, 920, 4.6, 11800, 0, 7, 12),
+            _OfferSpec("meesho", "ValueBags Direct", "verified_seller", "Meesho Mall", 999, 0, 0, "", 4.1, 3100, 4.0, 6400, 4, 7, 6),
+        ],
+    ),
 ]
 
 SAMPLE_BASKETS = [
@@ -725,9 +798,8 @@ class DemoCatalogProvider(MarketplaceProvider):
                 matched_title=query.name,
                 offers=[],
                 warnings=[
-                    f"No built-in catalog match for '{query.name}'. "
-                    "Add custom dealer quotes via '+ Add Quote', paste a product URL, "
-                    "or configure a Live Shopping API key in Settings."
+                    f"No matching products found for '{query.name}' across your selected stores. "
+                    "Try a broader keyword (e.g. 'tshirt', 'shoes', 'rice', 'phone') or add a store quote / product link manually."
                 ],
                 source_name="demo",
             )

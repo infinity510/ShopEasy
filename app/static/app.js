@@ -3,9 +3,14 @@ import { renderBasketOptimizer } from "./components/basketOptimizer.js";
 import { renderChatWidget } from "./components/chatWidget.js";
 import { renderCompareTray, renderSideCompareModal } from "./components/compareDrawer.js";
 import { openCustomOfferModal } from "./components/customOfferModal.js";
+import { renderDealDetailsPage } from "./components/dealDetails.js";
 import { renderDealerMatrix } from "./components/dealerMatrix.js";
 import { renderFilterBar } from "./components/filterBar.js";
-import { renderSearchPage } from "./components/productQueue.js";
+import {
+  formatLocationHelper,
+  formatLocationStatus,
+  renderSearchPage,
+} from "./components/productQueue.js";
 import { openSavedListsModal, openSettingsModal } from "./components/settingsModal.js";
 import { renderSitesPage } from "./components/siteSelector.js";
 import { renderWinnerSummary } from "./components/winnerSummary.js";
@@ -43,22 +48,16 @@ const state = {
     guest_item_counts: { total: 0 },
   },
   sites: [],
-  selectedSites: [
-    "flipkart",
-    "amazon_in",
-    "zepto",
-    "blinkit",
-    "bigbasket",
-    "swiggy_instamart",
-    "jiomart",
-    "croma",
-  ],
+  selectedSites: [],
+  userDisabledSites: new Set(),
   showAddSiteForm: false,
+  showUnavailableSites: false,
   showFiltersDrawer: false,
   showCustomPrice: false,
   basketExpanded: false,
   matrixViewTab: "dealers",
   settings: {},
+  sitesLocationKey: "__init__",
   chat: {
     open: false,
     loading: false,
@@ -71,7 +70,11 @@ const state = {
       },
     ],
   },
-  location: { city: "Bengaluru", pincode: "560001" },
+  location: { city: "", pincode: "" },
+  locationMeta: { source: "none", label: "" },
+  locationDirty: false,
+  hasSavedLocationPref: false,
+  isDetectingLocation: false,
   products: [],
   sampleBaskets: [],
   weights: {
@@ -86,6 +89,7 @@ const state = {
   isComparing: false,
   comparison: null,
   activeProductIdx: 0,
+  selectedOfferId: null,
   tableSiteFilter: "all",
   tableSort: "rank",
   showFilteredOffers: false,
@@ -94,6 +98,51 @@ const state = {
 
 let rescoreTimer = null;
 let prefTimer = null;
+
+function locationKeyOf(loc = state.location) {
+  return `${loc?.pincode || ""}|${loc?.city || ""}`;
+}
+
+function pruneSelectedSitesToDeliverable() {
+  const deliverable = state.sites.filter((s) => s.is_deliverable !== false);
+  // Automatically include all shopping apps that deliver in this location unless manually unchecked
+  state.selectedSites = deliverable
+    .map((s) => s.id)
+    .filter((id) => !state.userDisabledSites.has(id));
+  if (!state.selectedSites.length && deliverable.length) {
+    state.userDisabledSites.clear();
+    state.selectedSites = deliverable.map((s) => s.id);
+  }
+}
+
+async function syncSitesForLocation(loc = state.location) {
+  const targetKey = locationKeyOf(loc);
+  const params = new URLSearchParams();
+  if (loc?.pincode) params.set("pincode", loc.pincode);
+  if (loc?.city) params.set("city", loc.city);
+  const qs = params.toString();
+  try {
+    const sitesData = await apiFetch(qs ? `/api/sites?${qs}` : "/api/sites");
+    if (locationKeyOf(state.location) !== targetKey) return;
+    state.sites = sitesData.sites || [];
+    state.sitesLocationKey = targetKey;
+    pruneSelectedSitesToDeliverable();
+    renderStepNav();
+    if (state.page === "sites") {
+      renderCurrentPage();
+    }
+  } catch {
+    // Non-critical site availability sync
+  }
+}
+
+async function openSitesStep() {
+  if (!state.products.length) return;
+  if (state.sitesLocationKey !== locationKeyOf(state.location)) {
+    await syncSitesForLocation(state.location);
+  }
+  navigate("sites");
+}
 
 function navigate(page) {
   state.page = page;
@@ -119,13 +168,168 @@ function persistLocationPreference() {
   }, 400);
 }
 
-const searchPageHandlers = {
-  onLocationChange: (loc, fromTyping = false) => {
-    state.location = loc;
-    persistLocationPreference();
-    if (!fromTyping) {
-      renderCurrentPage();
+function syncLocationElements(updateInput = true) {
+  const pinEl = document.getElementById("loc-pincode");
+  const pillEl = document.getElementById("loc-status-pill");
+  const helperEl = document.getElementById("loc-helper-text");
+  const clearBtn = document.getElementById("btn-clear-loc");
+  const detectBtn = document.getElementById("btn-detect-loc");
+
+  const hasLoc = Boolean(state.location?.pincode || state.location?.city);
+  if (pinEl && updateInput && document.activeElement !== pinEl) {
+    pinEl.value = state.location?.pincode || "";
+  }
+  if (pillEl) {
+    pillEl.textContent = formatLocationStatus(state.location, state.locationMeta);
+    pillEl.className = `pill ${hasLoc ? "pill-success" : "pill-neutral"}`;
+  }
+  if (helperEl) {
+    helperEl.textContent = formatLocationHelper(state.location, state.locationMeta);
+  }
+  if (clearBtn) {
+    clearBtn.hidden = !hasLoc;
+  }
+  if (detectBtn) {
+    detectBtn.disabled = Boolean(state.isDetectingLocation);
+    detectBtn.textContent = state.isDetectingLocation ? "Detecting..." : "Detect Location";
+  }
+  const resDetectBtn = document.getElementById("btn-res-detect-loc");
+  if (resDetectBtn) {
+    resDetectBtn.disabled = Boolean(state.isDetectingLocation);
+    resDetectBtn.textContent = state.isDetectingLocation ? "Detecting..." : "Auto-detect";
+  }
+}
+
+async function resolvePincodeIntoState(pin, source = "manual", savePref = true) {
+  if (!pin || pin.length !== 6) return;
+  try {
+    const res = await apiFetch(`/api/location/resolve?pincode=${encodeURIComponent(pin)}`);
+    // Ignore stale response if user changed input meanwhile
+    if ((state.location?.pincode || "") !== pin) return;
+    state.location = { pincode: res.pincode || pin, city: res.city || "" };
+    state.locationMeta = { source, label: res.label || "" };
+    if (savePref) persistLocationPreference();
+    syncLocationElements(false);
+    syncSitesForLocation(state.location);
+  } catch {
+    // Non-critical lookup failure; raw 6-digit PIN still works locally
+  }
+}
+
+function getBrowserCoordinates(timeoutMs = 7000) {
+  return new Promise((resolve, reject) => {
+    if (!navigator.geolocation) {
+      reject(new Error("Browser geolocation is unavailable."));
+      return;
     }
+    navigator.geolocation.getCurrentPosition(resolve, reject, {
+      enableHighAccuracy: false,
+      timeout: timeoutMs,
+      maximumAge: 300000,
+    });
+  });
+}
+
+async function detectUserLocation({ interactive = true } = {}) {
+  if (state.isDetectingLocation) return;
+  state.isDetectingLocation = true;
+  if (interactive) syncLocationElements(false);
+
+  let data = null;
+  try {
+    if (interactive) {
+      try {
+        const pos = await getBrowserCoordinates();
+        data = await apiFetch(
+          `/api/location/detect?lat=${encodeURIComponent(pos.coords.latitude)}&lon=${encodeURIComponent(
+            pos.coords.longitude
+          )}`
+        );
+      } catch {
+        data = await apiFetch("/api/location/detect?mode=ip");
+      }
+    } else {
+      data = await apiFetch("/api/location/detect?mode=ip");
+    }
+  } catch {
+    data = { detected: false, message: "Could not detect location automatically." };
+  } finally {
+    state.isDetectingLocation = false;
+  }
+
+  // On passive startup auto-detect, don't overwrite if the user already typed a PIN or cleared it
+  if (!interactive && state.locationDirty) {
+    return;
+  }
+
+  if (data && data.detected && (data.pincode || data.city)) {
+    state.location = {
+      pincode: data.pincode || "",
+      city: data.city || "",
+    };
+    state.locationMeta = {
+      source: data.source || "ip",
+      label: data.label || "",
+    };
+    persistLocationPreference();
+    syncLocationElements(true);
+    await syncSitesForLocation(state.location);
+    if (interactive && (state.page === "results" || state.page === "details") && state.products.length) {
+      await runComparison();
+    } else if (state.page !== "search") {
+      renderApp();
+    }
+    if (interactive) {
+      showToast(`Location set to ${data.label || `${data.city} (${data.pincode})`}`, "success");
+    }
+  } else {
+    if (interactive) {
+      syncLocationElements(false);
+      showToast(
+        (data && data.message) || "Could not auto-detect location. Please enter your 6-digit PIN code.",
+        "warning"
+      );
+      const pinEl = document.getElementById("loc-pincode");
+      if (pinEl) pinEl.focus();
+    }
+  }
+}
+
+const searchPageHandlers = {
+  onPincodeInput: (pin, opts = {}) => {
+    state.locationDirty = true;
+    if (!pin) {
+      state.location = { city: "", pincode: "" };
+      state.locationMeta = { source: "manual", label: "" };
+      persistLocationPreference();
+      syncLocationElements(false);
+      syncSitesForLocation(state.location);
+      return;
+    }
+    if (opts.partial) {
+      state.location = { pincode: pin, city: "" };
+      state.locationMeta = { source: "manual", label: `Enter 6 digits (${pin}...)` };
+      syncLocationElements(false);
+      return;
+    }
+    state.location = { pincode: pin, city: "" };
+    state.locationMeta = { source: "manual", label: `Checking PIN ${pin}...` };
+    syncLocationElements(false);
+    resolvePincodeIntoState(pin, "manual", true);
+  },
+  onDetectLocation: () => {
+    state.locationDirty = true;
+    detectUserLocation({ interactive: true });
+  },
+  onClearLocation: () => {
+    state.locationDirty = true;
+    state.location = { city: "", pincode: "" };
+    state.locationMeta = { source: "manual", label: "" };
+    persistLocationPreference();
+    syncLocationElements(true);
+    syncSitesForLocation(state.location);
+    const pinEl = document.getElementById("loc-pincode");
+    if (pinEl) pinEl.focus();
   },
   onAddProduct: (prod, silent = false) => {
     const exists = state.products.some(
@@ -151,9 +355,7 @@ const searchPageHandlers = {
     state.products.splice(idx, 1);
     renderCurrentPage();
   },
-  onGoToSites: () => {
-    navigate("sites");
-  },
+  onGoToSites: openSitesStep,
   onRunCompare: runComparison,
   onLoadSampleBasket: (basketId) => {
     const b = state.sampleBaskets.find((item) => item.id === basketId);
@@ -197,17 +399,30 @@ const sitesPageHandlers = {
         return;
       }
       state.selectedSites.splice(idx, 1);
+      state.userDisabledSites.add(siteId);
     } else {
       state.selectedSites.push(siteId);
+      state.userDisabledSites.delete(siteId);
     }
     renderCurrentPage();
   },
   onSetSites: (ids) => {
+    const nextSet = new Set(ids);
+    state.userDisabledSites.clear();
+    for (const s of state.sites) {
+      if (s.is_deliverable !== false && !nextSet.has(s.id)) {
+        state.userDisabledSites.add(s.id);
+      }
+    }
     state.selectedSites = ids;
     renderCurrentPage();
   },
   onToggleAddSiteForm: () => {
     state.showAddSiteForm = !state.showAddSiteForm;
+    renderCurrentPage();
+  },
+  onToggleUnavailableSites: () => {
+    state.showUnavailableSites = !state.showUnavailableSites;
     renderCurrentPage();
   },
   onAddCustomSite: async ({ name, domain }) => {
@@ -294,10 +509,11 @@ function renderStepNav() {
   const nav = document.getElementById("step-nav");
   const hasProducts = state.products.length > 0;
   const hasResults = Boolean(state.comparison);
+  const hasDetail = hasResults && Boolean(state.selectedOfferId);
 
   nav.innerHTML = `
     <button class="step-link ${state.page === "search" ? "active" : ""}" data-nav="search" type="button">
-      1. Search &amp; Location
+      1. Search &amp; PIN
     </button>
     <button class="step-link ${state.page === "sites" ? "active" : ""}" data-nav="sites" type="button" ${
       hasProducts ? "" : "disabled"
@@ -309,10 +525,20 @@ function renderStepNav() {
     }>
       3. Best Deals
     </button>
+    ${
+      hasDetail
+        ? `<button class="step-link ${state.page === "details" ? "active" : ""}" data-nav="details" type="button">
+            4. Deal Details
+          </button>`
+        : ""
+    }
   `;
 
   nav.querySelectorAll("[data-nav]").forEach((btn) => {
-    btn.addEventListener("click", () => navigate(btn.dataset.nav));
+    btn.addEventListener("click", () => {
+      if (btn.dataset.nav === "sites") openSitesStep();
+      else navigate(btn.dataset.nav);
+    });
   });
 }
 
@@ -322,6 +548,42 @@ function getPinnedOfferObjects() {
   if (!activeProd) return [];
   const byId = new Map(activeProd.offers.map((o) => [o.offer.id, o]));
   return state.pinnedOfferIds.map((id) => byId.get(id)).filter(Boolean);
+}
+
+function openDealDetails(offerId) {
+  if (!offerId || !state.comparison) return;
+  state.selectedOfferId = offerId;
+  navigate("details");
+}
+
+function togglePinnedOffer(offerId) {
+  const idx = state.pinnedOfferIds.indexOf(offerId);
+  if (idx >= 0) {
+    state.pinnedOfferIds.splice(idx, 1);
+  } else {
+    if (state.pinnedOfferIds.length >= 4) {
+      showToast("You can pin up to 4 dealers at a time.", "warning");
+      return;
+    }
+    state.pinnedOfferIds.push(offerId);
+  }
+  if (state.page === "results") renderMatrixAndTray();
+  else renderCurrentPage();
+}
+
+function updateCompareTrayWidget(currency) {
+  const pinnedObjs = getPinnedOfferObjects();
+  renderCompareTray(document.getElementById("compare-tray"), pinnedObjs, {
+    onOpenCompareModal: () =>
+      renderSideCompareModal(document.getElementById("modal-root"), pinnedObjs, currency, () => {
+        document.getElementById("modal-root").innerHTML = "";
+      }),
+    onClearPins: () => {
+      state.pinnedOfferIds = [];
+      if (state.page === "results") renderMatrixAndTray();
+      else renderCurrentPage();
+    },
+  });
 }
 
 function renderMatrixAndTray() {
@@ -339,6 +601,7 @@ function renderMatrixAndTray() {
       matrixRoot,
       activeProduct,
       {
+        sites: state.sites,
         currency,
         tableSiteFilter: state.tableSiteFilter,
         tableSort: state.tableSort,
@@ -364,19 +627,8 @@ function renderMatrixAndTray() {
           state.showFilteredOffers = show;
           renderMatrixAndTray();
         },
-        onTogglePin: (offerId) => {
-          const idx = state.pinnedOfferIds.indexOf(offerId);
-          if (idx >= 0) {
-            state.pinnedOfferIds.splice(idx, 1);
-          } else {
-            if (state.pinnedOfferIds.length >= 4) {
-              showToast("You can pin up to 4 dealers at a time.", "warning");
-              return;
-            }
-            state.pinnedOfferIds.push(offerId);
-          }
-          renderMatrixAndTray();
-        },
+        onOpenOffer: openDealDetails,
+        onTogglePin: togglePinnedOffer,
         onDeleteManualOffer: async (offerId) => {
           try {
             await apiFetch(`/api/offers/custom/${offerId}`, { method: "DELETE" });
@@ -390,17 +642,7 @@ function renderMatrixAndTray() {
     );
   }
 
-  const pinnedObjs = getPinnedOfferObjects();
-  renderCompareTray(document.getElementById("compare-tray"), pinnedObjs, {
-    onOpenCompareModal: () =>
-      renderSideCompareModal(document.getElementById("modal-root"), pinnedObjs, currency, () => {
-        document.getElementById("modal-root").innerHTML = "";
-      }),
-    onClearPins: () => {
-      state.pinnedOfferIds = [];
-      renderMatrixAndTray();
-    },
-  });
+  updateCompareTrayWidget(currency);
 }
 
 function renderResultsPage(container) {
@@ -415,9 +657,33 @@ function renderResultsPage(container) {
       <div class="compact-toolbar">
         <div class="toolbar-row">
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-            <span class="pill pill-success">📍 ${escapeHtml(cmp.resolved_location_label || "All India")}</span>
-            <button id="btn-res-edit-search" class="btn btn-secondary btn-sm" type="button">Edit Search / PIN</button>
-            <button id="btn-res-edit-sites" class="btn btn-secondary btn-sm" type="button">Websites (${cmp.selected_sites.length})</button>
+            <div class="inline-pin-bar">
+              <span class="small" style="font-weight:700;color:var(--success);">📍 ${escapeHtml(
+                cmp.resolved_location_label || "All India"
+              )}</span>
+              <input
+                id="res-pin-input"
+                class="inline-pin-input"
+                type="text"
+                inputmode="numeric"
+                maxlength="6"
+                placeholder="PIN"
+                title="Change 6-digit PIN code"
+                value="${escapeHtml(state.location?.pincode || "")}"
+              />
+              <button
+                id="btn-res-detect-loc"
+                class="btn btn-primary btn-sm"
+                type="button"
+                ${state.isDetectingLocation ? "disabled" : ""}
+              >
+                ${state.isDetectingLocation ? "Detecting..." : "Auto-detect"}
+              </button>
+            </div>
+            <button id="btn-res-edit-search" class="btn btn-secondary btn-sm" type="button">Edit Search</button>
+            <button id="btn-res-edit-sites" class="btn btn-secondary btn-sm" type="button">Websites (${
+              cmp.selected_sites.length
+            })</button>
           </div>
           <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
             <button id="btn-res-add-quote" class="btn btn-secondary btn-sm" type="button">+ Add Quote</button>
@@ -434,8 +700,32 @@ function renderResultsPage(container) {
     </div>
   `;
 
+  const resPinEl = container.querySelector("#res-pin-input");
+  resPinEl.addEventListener("input", async () => {
+    const cleaned = resPinEl.value.replace(/\D/g, "").slice(0, 6);
+    if (resPinEl.value !== cleaned) resPinEl.value = cleaned;
+    state.locationDirty = true;
+    if (!cleaned) {
+      state.location = { city: "", pincode: "" };
+      state.locationMeta = { source: "manual", label: "" };
+      persistLocationPreference();
+      await syncSitesForLocation(state.location);
+      await runComparison();
+      return;
+    }
+    if (cleaned.length === 6) {
+      state.location = { pincode: cleaned, city: "" };
+      await resolvePincodeIntoState(cleaned, "manual", true);
+      await syncSitesForLocation(state.location);
+      await runComparison();
+    }
+  });
+  container.querySelector("#btn-res-detect-loc").addEventListener("click", () => {
+    state.locationDirty = true;
+    detectUserLocation({ interactive: true });
+  });
   container.querySelector("#btn-res-edit-search").addEventListener("click", () => navigate("search"));
-  container.querySelector("#btn-res-edit-sites").addEventListener("click", () => navigate("sites"));
+  container.querySelector("#btn-res-edit-sites").addEventListener("click", openSitesStep);
   container.querySelector("#btn-res-add-quote").addEventListener("click", openAddCustomQuoteFlow);
   container.querySelector("#btn-res-csv").addEventListener("click", () => {
     window.open(`/api/export/${cmp.comparison_id}?format=csv`, "_blank");
@@ -526,10 +816,21 @@ function renderResultsOnlyBody() {
     ${tabsHtml}
     ${basketHtml}
     ${suggestBannerHtml}
-    ${activeProduct ? renderWinnerSummary(activeProduct, currency) : ""}
+    ${activeProduct ? renderWinnerSummary(activeProduct, currency, state.sites) : ""}
     ${noOfferActionsHtml}
     <div id="dealer-matrix-root"></div>
   `;
+
+  bodyEl.querySelectorAll(".podium-card[data-open-offer]").forEach((card) => {
+    const open = () => openDealDetails(card.dataset.openOffer);
+    card.addEventListener("click", open);
+    card.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        open();
+      }
+    });
+  });
 
   const basketBtn = bodyEl.querySelector("#btn-toggle-basket-details");
   if (basketBtn) {
@@ -574,6 +875,19 @@ function renderCurrentPage() {
       return;
     }
   }
+  if (state.page === "details" && state.comparison) {
+    renderDealDetailsPage(pageRoot, state, {
+      onBackToResults: () => navigate("results"),
+      onSelectOffer: openDealDetails,
+      onTogglePin: togglePinnedOffer,
+      onToggleBankDiscount: (applyBank) => {
+        state.weights = { ...state.weights, apply_bank_discount: applyBank };
+        scheduleRescore();
+      },
+    });
+    updateCompareTrayWidget(state.comparison.currency || state.currency);
+    return;
+  }
   if (state.page === "results" && state.comparison) {
     renderResultsPage(pageRoot);
     return;
@@ -587,14 +901,6 @@ const chatHandlers = {
   onToggleChat: () => {
     state.chat.open = !state.chat.open;
     renderChat();
-  },
-  onOpenLlmSettings: () => {
-    openSettingsModal(document.getElementById("modal-root"), {
-      onSettingsUpdated: async () => {
-        await refreshStatusAndSites();
-        renderApp();
-      },
-    });
   },
   onAppendMessage: (msg) => {
     state.chat.messages.push(msg);
@@ -629,6 +935,9 @@ async function runComparison() {
     navigate("search");
     return;
   }
+  if (state.sitesLocationKey !== locationKeyOf(state.location)) {
+    await syncSitesForLocation(state.location);
+  }
   if (!state.selectedSites.length) {
     showToast("Select at least one website.", "warning");
     navigate("sites");
@@ -650,6 +959,7 @@ async function runComparison() {
     });
     state.comparison = resp;
     state.activeProductIdx = 0;
+    state.selectedOfferId = null;
     state.tableSiteFilter = "all";
     state.pinnedOfferIds = [];
     state.isComparing = false;
@@ -676,7 +986,11 @@ function scheduleRescore() {
         }),
       });
       state.comparison = updated;
-      renderResultsOnlyBody();
+      if (state.page === "details") {
+        renderCurrentPage();
+      } else {
+        renderResultsOnlyBody();
+      }
     } catch (err) {
       showToast(err.message, "danger");
     }
@@ -696,14 +1010,12 @@ function openAddCustomQuoteFlow() {
 }
 
 async function refreshStatusAndSites() {
-  const [health, authMe, sitesData, sugData] = await Promise.all([
+  const [health, authMe, sugData] = await Promise.all([
     apiFetch("/api/health"),
     apiFetch("/api/auth/me"),
-    apiFetch("/api/sites"),
     apiFetch("/api/catalog/suggestions"),
   ]);
   state.auth = authMe;
-  state.sites = sitesData.sites;
   state.sampleBaskets = sugData.sample_baskets || [];
   state.capabilities = health.capabilities || {};
   state.settings = health.settings || {};
@@ -712,27 +1024,23 @@ async function refreshStatusAndSites() {
     (health.settings && health.settings.currency) ||
     "INR";
 
-  if (
-    authMe.preferences &&
-    authMe.preferences.location &&
-    (authMe.preferences.location.city || authMe.preferences.location.pincode)
-  ) {
-    state.location = authMe.preferences.location;
+  const savedLoc = authMe.preferences && authMe.preferences.location;
+  const hasExplicitLocKey = savedLoc && typeof savedLoc === "object" && Object.keys(savedLoc).length > 0;
+  state.hasSavedLocationPref = Boolean(hasExplicitLocKey);
+  if (hasExplicitLocKey) {
+    state.location = {
+      pincode: savedLoc.pincode || "",
+      city: savedLoc.city || "",
+    };
+    state.locationMeta = { source: "saved", label: "" };
+  } else {
+    state.location = { city: "", pincode: "" };
+    state.locationMeta = { source: "none", label: "" };
   }
 
-  const validIds = new Set(state.sites.map((s) => s.id));
-  state.selectedSites = state.selectedSites.filter((id) => validIds.has(id));
-  if (!state.selectedSites.length) {
-    state.selectedSites = [
-      "flipkart",
-      "amazon_in",
-      "zepto",
-      "blinkit",
-      "bigbasket",
-      "swiggy_instamart",
-      "jiomart",
-      "croma",
-    ];
+  await syncSitesForLocation(state.location);
+  if (hasExplicitLocKey && state.location.pincode && state.location.pincode.length === 6) {
+    resolvePincodeIntoState(state.location.pincode, "saved", false);
   }
 }
 
@@ -789,7 +1097,9 @@ async function init() {
   window.addEventListener("hashchange", () => {
     const h = window.location.hash.replace(/^#\/?/, "");
     if (h === "sites" && state.products.length) {
-      state.page = "sites";
+      openSitesStep();
+    } else if (h === "details" && state.comparison && state.selectedOfferId) {
+      state.page = "details";
       renderApp();
     } else if (h === "results" && state.comparison) {
       state.page = "results";
@@ -810,6 +1120,9 @@ async function init() {
   try {
     await refreshStatusAndSites();
     renderApp();
+    if (!state.hasSavedLocationPref && !state.locationDirty) {
+      detectUserLocation({ interactive: false });
+    }
   } catch (err) {
     showToast(`Failed to initialize ShopEasy: ${err.message}`, "danger");
   }

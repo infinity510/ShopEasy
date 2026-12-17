@@ -241,9 +241,8 @@ def _built_in_answer(question: str, comparison: Optional[ComparisonResponse]) ->
 
     if comparison is None or not comparison.products:
         return (
-            "Run a product search on **Page 1 (Search & Location)** first so I can analyze live prices, reviews, "
-            "and delivery options for your items! You can also connect a **free Gemini API key**, **Groq API key**, "
-            "or local **Ollama** in Settings for open-ended AI chat."
+            "Search for a product first so I can compare live prices, seller ratings, "
+            "reviews, and delivery times for your PIN code!"
         )
 
     # Check if user mentions a specific product among multi-product comparison

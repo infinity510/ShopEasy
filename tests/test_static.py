@@ -54,6 +54,41 @@ async def test_index_and_all_static_modules_served(tmp_path: Path) -> None:
             for sub_imp in re.findall(r'from\s+"(\.\.?/[^"]+)"', comp_text):
                 resolved = (comp_file.parent / sub_imp).resolve()
                 assert resolved.exists(), f"Broken import {sub_imp} in {comp_file.name}"
+
+        pq_resp = await client.get("/static/components/productQueue.js")
+        assert pq_resp.status == 200
+        pq_text = await pq_resp.text()
+        assert 'id="loc-pincode"' in pq_text
+        assert 'id="btn-detect-loc"' in pq_text
+        assert 'id="loc-city"' not in pq_text
+        assert "QUICK_LOCATIONS" not in pq_text
+
+        site_resp = await client.get("/static/components/siteSelector.js")
+        assert site_resp.status == 200
+        site_text = await site_resp.text()
+        assert "is_deliverable" in site_text
+        assert "btn-toggle-unavailable-sites" in site_text
+
+        # Ensure general-public UI hides developer/API key config sections
+        for fname, forbidden in [
+            ("settingsModal.js", ["set-serpapi", "set-gemini-key", "set-google-client-secret"]),
+            ("authModal.js", ["auth-google-client-secret", "google-oauth-config-form"]),
+            ("chatWidget.js", ["btn-chat-setup-llm"]),
+        ]:
+            txt = await (await client.get(f"/static/components/{fname}")).text()
+            for marker in forbidden:
+                assert marker not in txt, f"Unexpected API config marker '{marker}' in {fname}"
+
+        # Verify Option 2 layout + Page 4 Deal Details + Page 3 inline PIN Auto-detect
+        ws_text = await (await client.get("/static/components/winnerSummary.js")).text()
+        assert "podium-grid" in ws_text
+        dm_text = await (await client.get("/static/components/dealerMatrix.js")).text()
+        assert "deal-strip-list" in dm_text
+        dd_text = await (await client.get("/static/components/dealDetails.js")).text()
+        assert "All Discounts" in dd_text
+        assert "chk-detail-bank-discount" in dd_text
+        assert 'id="res-pin-input"' in app_js
+        assert 'id="btn-res-detect-loc"' in app_js
     finally:
         await client.close()
 
