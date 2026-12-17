@@ -17,6 +17,7 @@ Web application for comparing one or multiple products across 16 popular Indian 
 - **Custom Dealer Quotes & URL Metadata**: Paste a product URL to extract public `JSON-LD` / OpenGraph metadata (reporting anti-bot/CAPTCHA gates honestly without bypassing them) or add/save custom dealer offers in SQLite.
 - **Google Sign-In & Per-Account Isolation**: Authenticate via Google OAuth 2.0 / Google Identity Services to save shopping lists, custom dealer quotes, custom websites, delivery location preferences, and comparison history per Google account in SQLite.
 - **Granular Filters**: Filter results by **Brand**, **Price Range**, **Product Rating Range** (min–max stars), **Seller Rating**, **Minimum Number of Reviews**, **Fulfillment Tier** (`Brand Official`, `Prime / Flipkart Assured`, `Verified Seller`, `3P Seller`), **Deliverability**, **Stock**, **COD Availability**, and **Max Delivery ETA**.
+- **Floating AI Shopping Assistant (`ShopEasy AI`)**: Built-in bottom-right chatbot grounded in your active comparison, with optional free LLM integration via **Google Gemini Free Tier** (`GEMINI_API_KEY` / `gemini-3.5-flash-lite`), **Groq Free Tier** (`GROQ_API_KEY`), or **Local Ollama** (`http://127.0.0.1:11434`).
 - **Export & Persistence**: Save shopping lists, review recent comparison history, and export reports to CSV or JSON.
 
 ## Setup & Running Locally

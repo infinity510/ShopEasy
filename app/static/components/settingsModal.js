@@ -164,6 +164,37 @@ export async function openSettingsModal(modalRoot, handlers) {
             </div>
 
             <div class="divider"></div>
+            <h3 style="margin:0;font-size:14px;">Free AI Chatbot LLM (Optional)</h3>
+            <p class="small muted" style="margin:0;">
+              Works out-of-the-box with the Built-in Assistant, or connect a free-tier <strong>Google Gemini</strong> key, <strong>Groq</strong> key, or local <strong>Ollama</strong> model.
+            </p>
+            <div class="form-grid-3">
+              <div>
+                <label class="field-label" for="set-gemini-key">Gemini Free API Key</label>
+                <input id="set-gemini-key" class="input" type="password" placeholder="${
+                  s.has_gemini_key ? `Saved (${escapeHtml(s.gemini_key_masked)})` : "AIza..."
+                }" />
+              </div>
+              <div>
+                <label class="field-label" for="set-groq-key">Groq Free API Key</label>
+                <input id="set-groq-key" class="input" type="password" placeholder="${
+                  s.has_groq_key ? `Saved (${escapeHtml(s.groq_key_masked)})` : "gsk_..."
+                }" />
+              </div>
+              <div>
+                <label class="field-label" for="set-ollama-model">Local Ollama Model</label>
+                <input id="set-ollama-model" class="input" type="text" value="${escapeHtml(
+                  s.ollama_model || ""
+                )}" placeholder="e.g. llama3.2 (optional)" />
+              </div>
+            </div>
+            ${
+              s.has_gemini_key || s.has_groq_key || s.ollama_model
+                ? `<button id="btn-clear-llm" class="btn btn-danger-ghost" type="button" style="align-self:flex-start;">Clear LLM Keys</button>`
+                : ""
+            }
+
+            <div class="divider"></div>
             <h3 style="margin:0;font-size:14px;">Google Sign-In (OAuth 2.0 Credentials)</h3>
             <p class="small muted" style="margin:0;">
               Callback URL: <code>${escapeHtml(window.location.origin)}/api/auth/google/callback</code>
@@ -245,6 +276,19 @@ export async function openSettingsModal(modalRoot, handlers) {
       });
     }
 
+    const clearLlmBtn = modalRoot.querySelector("#btn-clear-llm");
+    if (clearLlmBtn) {
+      clearLlmBtn.addEventListener("click", async () => {
+        await apiFetch("/api/settings", {
+          method: "POST",
+          body: JSON.stringify({ clear_llm_keys: true }),
+        });
+        showToast("LLM keys cleared.", "info");
+        handlers.onSettingsUpdated();
+        openSettingsModal(modalRoot, handlers);
+      });
+    }
+
     const clearGoogleBtn = modalRoot.querySelector("#btn-clear-google");
     if (clearGoogleBtn) {
       clearGoogleBtn.addEventListener("click", async () => {
@@ -264,10 +308,15 @@ export async function openSettingsModal(modalRoot, handlers) {
       const serpapi_key = modalRoot.querySelector("#set-serpapi").value.trim();
       const google_client_id = modalRoot.querySelector("#set-google-client-id").value.trim();
       const google_client_secret = modalRoot.querySelector("#set-google-client-secret").value.trim();
-      const payload = { currency };
+      const gemini_api_key = modalRoot.querySelector("#set-gemini-key").value.trim();
+      const groq_api_key = modalRoot.querySelector("#set-groq-key").value.trim();
+      const ollama_model = modalRoot.querySelector("#set-ollama-model").value.trim();
+      const payload = { currency, ollama_model };
       if (serpapi_key) payload.serpapi_key = serpapi_key;
       if (google_client_id) payload.google_client_id = google_client_id;
       if (google_client_secret) payload.google_client_secret = google_client_secret;
+      if (gemini_api_key) payload.gemini_api_key = gemini_api_key;
+      if (groq_api_key) payload.groq_api_key = groq_api_key;
       await apiFetch("/api/settings", {
         method: "POST",
         body: JSON.stringify(payload),

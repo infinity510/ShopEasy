@@ -1,5 +1,6 @@
 import { renderAuthHeader } from "./components/authModal.js";
 import { renderBasketOptimizer } from "./components/basketOptimizer.js";
+import { renderChatWidget } from "./components/chatWidget.js";
 import { renderCompareTray, renderSideCompareModal } from "./components/compareDrawer.js";
 import { openCustomOfferModal } from "./components/customOfferModal.js";
 import { renderDealerMatrix } from "./components/dealerMatrix.js";
@@ -55,6 +56,21 @@ const state = {
   showAddSiteForm: false,
   showFiltersDrawer: false,
   showCustomPrice: false,
+  basketExpanded: false,
+  matrixViewTab: "dealers",
+  settings: {},
+  chat: {
+    open: false,
+    loading: false,
+    lastProviderLabel: "Built-in Assistant",
+    messages: [
+      {
+        role: "assistant",
+        content:
+          "Hi! Ask me anything about the best deal, cheapest seller, review scores, or delivery to your PIN code.",
+      },
+    ],
+  },
   location: { city: "Bengaluru", pincode: "560001" },
   products: [],
   sampleBaskets: [],
@@ -328,10 +344,16 @@ function renderMatrixAndTray() {
         tableSort: state.tableSort,
         showFilteredOffers: state.showFilteredOffers,
         pinnedOfferIds: state.pinnedOfferIds,
+        matrixViewTab: state.matrixViewTab,
       },
       {
-        onSiteFilterChange: (sid) => {
+        onMatrixTabChange: (tab) => {
+          state.matrixViewTab = tab;
+          renderMatrixAndTray();
+        },
+        onSiteFilterChange: (sid, jumpToDealers = false) => {
           state.tableSiteFilter = sid;
+          if (jumpToDealers) state.matrixViewTab = "dealers";
           renderMatrixAndTray();
         },
         onSortChange: (sortKey) => {
@@ -390,24 +412,23 @@ function renderResultsPage(container) {
 
   container.innerHTML = `
     <div class="results-stack">
-      <div class="context-strip">
-        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-          <span class="pill pill-success">📍 ${escapeHtml(cmp.resolved_location_label || "All India")}</span>
-          <span class="pill pill-info">${cmp.products.length} Product${cmp.products.length === 1 ? "" : "s"}</span>
-          <span class="pill pill-neutral">${cmp.selected_sites.length} Website${cmp.selected_sites.length === 1 ? "" : "s"}</span>
+      <div class="compact-toolbar">
+        <div class="toolbar-row">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span class="pill pill-success">📍 ${escapeHtml(cmp.resolved_location_label || "All India")}</span>
+            <button id="btn-res-edit-search" class="btn btn-secondary btn-sm" type="button">Edit Search / PIN</button>
+            <button id="btn-res-edit-sites" class="btn btn-secondary btn-sm" type="button">Websites (${cmp.selected_sites.length})</button>
+          </div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+            <button id="btn-res-add-quote" class="btn btn-secondary btn-sm" type="button">+ Add Quote</button>
+            <button id="btn-res-csv" class="btn btn-ghost btn-sm" type="button">Export CSV</button>
+            <button id="btn-res-json" class="btn btn-ghost btn-sm" type="button">JSON</button>
+          </div>
         </div>
-        <div style="display:flex;gap:6px;flex-wrap:wrap;">
-          <button id="btn-res-edit-search" class="btn btn-secondary btn-sm" type="button">Edit Product / Location</button>
-          <button id="btn-res-edit-sites" class="btn btn-secondary btn-sm" type="button">Change Websites</button>
-          <button id="btn-res-add-quote" class="btn btn-secondary btn-sm" type="button">+ Add Quote</button>
-          <button id="btn-res-csv" class="btn btn-ghost btn-sm" type="button">Export CSV</button>
-          <button id="btn-res-json" class="btn btn-ghost btn-sm" type="button">JSON</button>
-        </div>
+        <div id="results-filter-mount"></div>
       </div>
 
       ${(cmp.warnings || []).map((w) => `<div class="alert alert-warning">${escapeHtml(w)}</div>`).join("")}
-
-      <div id="results-filter-mount"></div>
 
       <div id="results-content-body" class="results-stack"></div>
     </div>
@@ -441,7 +462,12 @@ function renderResultsOnlyBody() {
 
   const basketHtml =
     cmp.products.length > 1
-      ? renderBasketOptimizer(cmp.basket_strategies, currency, cmp.resolved_location_label)
+      ? renderBasketOptimizer(
+          cmp.basket_strategies,
+          currency,
+          cmp.resolved_location_label,
+          state.basketExpanded
+        )
       : "";
 
   const tabsHtml =
@@ -459,8 +485,8 @@ function renderResultsOnlyBody() {
                   best
                     ? `${formatMoney(best.effective_unit_cost, currency)} · ${escapeHtml(
                         best.offer.site_name
-                      )} (${escapeHtml(best.offer.dealer_name)})`
-                    : "No deliverable offer"
+                      )}`
+                    : "No match"
                 }
               </div>
             </button>
@@ -497,14 +523,21 @@ function renderResultsOnlyBody() {
       : "";
 
   bodyEl.innerHTML = `
-    ${basketHtml}
     ${tabsHtml}
+    ${basketHtml}
     ${suggestBannerHtml}
     ${activeProduct ? renderWinnerSummary(activeProduct, currency) : ""}
     ${noOfferActionsHtml}
     <div id="dealer-matrix-root"></div>
   `;
 
+  const basketBtn = bodyEl.querySelector("#btn-toggle-basket-details");
+  if (basketBtn) {
+    basketBtn.addEventListener("click", () => {
+      state.basketExpanded = !state.basketExpanded;
+      renderResultsOnlyBody();
+    });
+  }
   const includeBtn = bodyEl.querySelector("#btn-include-suggested-sites");
   if (includeBtn) {
     includeBtn.addEventListener("click", () => {
@@ -550,10 +583,44 @@ function renderCurrentPage() {
   renderCompareTray(document.getElementById("compare-tray"), [], {});
 }
 
+const chatHandlers = {
+  onToggleChat: () => {
+    state.chat.open = !state.chat.open;
+    renderChat();
+  },
+  onOpenLlmSettings: () => {
+    openSettingsModal(document.getElementById("modal-root"), {
+      onSettingsUpdated: async () => {
+        await refreshStatusAndSites();
+        renderApp();
+      },
+    });
+  },
+  onAppendMessage: (msg) => {
+    state.chat.messages.push(msg);
+    renderChat();
+  },
+  onSetLoading: (loading) => {
+    state.chat.loading = loading;
+    renderChat();
+  },
+  onReceiveReply: (reply, providerLabel) => {
+    state.chat.messages.push({ role: "assistant", content: reply });
+    if (providerLabel) state.chat.lastProviderLabel = providerLabel;
+    renderChat();
+  },
+};
+
+function renderChat() {
+  const el = document.getElementById("chatbot-root");
+  if (el) renderChatWidget(el, state, chatHandlers);
+}
+
 function renderApp() {
   renderAuthHeader(document.getElementById("auth-controls"), state, authHandlers);
   renderStepNav();
   renderCurrentPage();
+  renderChat();
 }
 
 async function runComparison() {
@@ -639,6 +706,7 @@ async function refreshStatusAndSites() {
   state.sites = sitesData.sites;
   state.sampleBaskets = sugData.sample_baskets || [];
   state.capabilities = health.capabilities || {};
+  state.settings = health.settings || {};
   state.currency =
     (authMe.preferences && authMe.preferences.currency) ||
     (health.settings && health.settings.currency) ||
