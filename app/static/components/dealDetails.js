@@ -1,4 +1,4 @@
-import { escapeHtml, formatEta, formatMoney, renderSiteMonogram } from "../utils.js";
+import { escapeHtml, formatEta, formatMoney, renderSiteMonogram, renderSpecsGrid } from "../utils.js";
 
 export function renderDealDetailsPage(container, state, handlers) {
   const { comparison, activeProductIdx, selectedOfferId, currency, weights, pinnedOfferIds, sites, verifyingOfferId } = state;
@@ -398,6 +398,28 @@ export function renderDealDetailsPage(container, state, handlers) {
               : ""
           }
         </div>
+      </div>
+
+      <div class="panel" style="padding:16px 18px;">
+        <div class="panel-header" style="margin-bottom:6px;">
+          <h3 class="panel-title">Product Specifications &amp; Highlights</h3>
+          <span class="small muted">
+            ${
+              o.key_specs && o.key_specs.length
+                ? `${o.key_specs.length} attribute(s) from ${escapeHtml(o.site_name)}`
+                : "Detailed specs not listed on this feed item"
+            }
+          </span>
+        </div>
+        ${
+          o.key_specs && o.key_specs.length
+            ? renderSpecsGrid(o.key_specs)
+            : `<div class="small muted">
+                Click <strong>↻ Verify Live Price</strong> at the top to open ${escapeHtml(
+                  o.site_name
+                )}'s product page in ShopEasy's virtual browser and pull specifications, latest bank offers &amp; delivery fees.
+              </div>`
+        }
       </div>
 
       ${

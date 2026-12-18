@@ -323,10 +323,12 @@ async def test_extract_purplle_and_snapdeal_search_offers() -> None:
     purplle_html = """
     <html><body>
       <div class="product-card">
-        <a href="/product/minimalist-niacinamide-10-face-serum" title="Minimalist 10% Niacinamide Face Serum 30 ml">
-          Minimalist 10% Niacinamide Face Serum 30 ml
-        </a>
-        <span>₹549</span><span>₹599</span><span>4.5 | (1,240)</span>
+        <span>CHOOSE A FREE GIFT</span> |
+        <a href="/product/minimalist-niacinamide-10-face-serum">
+          CHOOSE A FREE GIFT Minimalist 10% Niacinamide Face...
+        </a> |
+        <span>Minimalist 10% Niacinamide Face Serum 30 ml</span> |
+        <span>₹549</span> | <span>₹599</span> | <span>8% off</span> | <span>4.5 | (1,240)</span>
       </div>
       <div class="product-card">
         <a href="/product/minimalist-niacinamide-mini" title="Minimalist Niacinamide 10% Serum Mini 10 ml">
@@ -336,7 +338,7 @@ async def test_extract_purplle_and_snapdeal_search_offers() -> None:
       </div>
     </body></html>
     """
-    p_query = ProductQuery(name="Minimalist Niacinamide Serum", category_group="beauty_personal_care")
+    p_query = ProductQuery(name="Minimalist Niacinamide Serum", category_group="beauty_health")
     p_offers = extract_purplle_search_offers(purplle_html, p_query, SITE_MAP["purplle"])
     assert len(p_offers) == 2
     by_price = {o.listed_price: o for o in p_offers}
@@ -427,4 +429,169 @@ async def test_extract_live_product_delivery_fees_and_blinkit_mrp() -> None:
 
     bk_small_fee, bk_small_ver, _ = parse_delivery_fee("", "blinkit", listed_price=120.0)
     assert (bk_small_fee, bk_small_ver) == (25.0, False)
+
+
+async def test_extract_live_product_specs_discounts_and_policies() -> None:
+    fk_pdp_html = """
+    <html><body><main>
+      <h1>boAt Airdopes 141 Bluetooth Headset</h1>
+      <div class="Nx9bqj">₹1,299</div>
+      <div class="yRaY8j">₹4,490</div>
+      <div>Bank offers | Best value for you | ₹80 off | Apply | Flipkart Axis | Credit Card • Cashback</div>
+      <div>Delivery details | Free Delivery | Delivery in 2 days | Seller: ExcelsiorRetail | See other sellers | 4.5 | 1 year with Flipkart | 7 Days Replacement | Cash on Delivery</div>
+      <div>Specifications | General | Brand | boAt | Headphone Type | True Wireless | Connectivity | Bluetooth | Play Time | 42 Hours | Ratings &amp; Reviews</div>
+    </main></body></html>
+    """
+    fk_res = extract_live_product_page(fk_pdp_html, "https://www.flipkart.com/boat-airdopes-141/p/itm123", SITE_MAP["flipkart"])
+    assert fk_res["status"] == "ok"
+    assert fk_res["listed_price"] == 1299.0
+    assert fk_res["bank_discount"] == 80.0
+    assert "Flipkart Axis" in fk_res["bank_offer_text"]
+    assert fk_res["dealer_name"] == "ExcelsiorRetail"
+    assert fk_res["warranty_months"] == 12
+    assert fk_res["return_days"] == 7
+    assert fk_res["cod_available"] is True
+    assert fk_res["delivery_days"] == 2
+    assert "Brand: boAt" in fk_res["key_specs"]
+    assert "Headphone Type: True Wireless" in fk_res["key_specs"]
+
+    sd_pdp_html = """
+    <html><body>
+      <h1>Milton Thermosteel Flask 1000 ml</h1>
+      <div>Rs. 749 | Rs. 999</div>
+      <div>Highlights | Capacity (In ml): 1000 ml | Material: Stainless Steel | Key Features: Double Wall Vacuum | Warranty: 1 Year | Delivery in 6-10 days</div>
+    </body></html>
+    """
+    sd_res = extract_live_product_page(sd_pdp_html, "https://www.snapdeal.com/product/milton-flask/123", SITE_MAP["snapdeal"])
+    assert sd_res["status"] == "ok"
+    assert sd_res["delivery_days"] == 8
+    assert sd_res["warranty_months"] == 12
+    assert any("Capacity (In ml): 1000 ml" in sp for sp in sd_res["key_specs"])
+
+    vs_pdp_html = """
+    <html><head>
+      <script type="application/ld+json">
+        {"@type": "Product", "name": "LG 32-inch Smart LED TV",
+         "offers": {"@type": "Offer", "price": "24990", "highPrice": "31990"}}
+      </script>
+    </head><body>
+      <h1>LG 32-inch Smart LED TV</h1>
+      <div>Offers | Coupons | Flat Rs.1500 Instant Discount on ICICI Bank Credit Card</div>
+      <div>Key Features | 32-inch HD Ready LED | : Crisp picture clarity | WebOS Smart Platform | Warranty | 1 Year Product Warranty</div>
+      <div>Free Delivery</div>
+    </body></html>
+    """
+    vs_res = extract_live_product_page(vs_pdp_html, "https://www.vijaysales.com/p/998877", SITE_MAP["vijay_sales"])
+    assert vs_res["status"] == "ok"
+    assert vs_res["bank_discount"] == 1500.0
+    assert vs_res["shipping_fee"] == 0.0
+    assert vs_res["shipping_fee_verified"] is True
+    assert vs_res["warranty_months"] == 12
+    assert any("32-inch HD Ready LED" in sp for sp in vs_res["key_specs"])
+
+    amz_pdp_html = """
+    <html><body>
+      <h1 id="productTitle">Sony WH-CH520 Headphones</h1>
+      <div id="corePriceDisplay_desktop_feature_div"><span class="a-price"><span class="a-offscreen">₹4,490</span></span></div>
+      <div id="couponBadgeRegularVpc">Save ₹50 with coupon</div>
+      <div id="mir-layout-DELIVERY_BLOCK">FREE delivery Tomorrow</div>
+      <table id="productOverview_feature_div">
+        <tr><td>Brand</td><td>Sony</td></tr>
+        <tr><td>Form Factor</td><td>On Ear</td></tr>
+      </table>
+      <div>10 days replacement | 1 year manufacturer warranty | Pay on Delivery</div>
+    </body></html>
+    """
+    amz_res = extract_live_product_page(amz_pdp_html, "https://www.amazon.in/dp/B09TESTSONY", SITE_MAP["amazon_in"])
+    assert amz_res["status"] == "ok"
+    assert amz_res["bank_discount"] == 50.0
+    assert amz_res["delivery_days"] == 1
+    assert amz_res["return_days"] == 10
+    assert "Brand: Sony" in amz_res["key_specs"]
+
+
+async def test_multi_store_compare_enriches_pdp_specs_and_browser_statuses(tmp_path: Path) -> None:
+    pages = {
+        "https://www.flipkart.com/search?q=boAt+Airdopes+141": BrowserFetchResult(
+            url="https://www.flipkart.com/search?q=boAt+Airdopes+141",
+            status="ok",
+            html="""
+            <html><body>
+              <div data-id="AUD141">
+                <a href="/boat-airdopes-141/p/itm141?pid=AUD141" title="boAt Airdopes 141 TWS Earbuds">boAt Airdopes 141 TWS Earbuds</a>
+                <div class="Nx9bqj">₹1,399</div>
+                <div class="yRaY8j">₹4,490</div>
+                <div class="XQDdHH">4.2</div>
+                <span class="Wphh3N">42,000 Ratings</span>
+                <div>Free delivery</div>
+              </div>
+            </body></html>
+            """,
+        ),
+        "https://www.flipkart.com/boat-airdopes-141/p/itm141": BrowserFetchResult(
+            url="https://www.flipkart.com/boat-airdopes-141/p/itm141",
+            status="ok",
+            html="""
+            <html><body><main>
+              <h1>boAt Airdopes 141 TWS Earbuds</h1>
+              <div class="Nx9bqj">₹1,249</div>
+              <div class="yRaY8j">₹4,490</div>
+              <div>Bank offers | ₹80 off | Apply | Flipkart Axis | Credit Card • Cashback</div>
+              <div>Delivery details | Free Delivery | Delivery in 2 days | Seller: SuperComNet | 1 year with Flipkart | 7 Days Replacement | Cash on Delivery</div>
+              <div>Specifications | General | Brand | boAt | Headphone Type | True Wireless | Battery Life | 42 Hours | Ratings &amp; Reviews</div>
+            </main></body></html>
+            """,
+        ),
+        "https://www.amazon.in/s?k=boAt+Airdopes+141": BrowserFetchResult(
+            url="https://www.amazon.in/s?k=boAt+Airdopes+141",
+            status="ok",
+            html="""
+            <html><body>
+              <div data-component-type="s-search-result">
+                <h2>boAt</h2>
+                <h2>Airdopes 141 TWS Earbuds</h2>
+                <a class="a-link-normal" href="/boAt-Airdopes-141/dp/B09TEST141">View</a>
+                <span class="a-price"><span class="a-offscreen">₹1,299</span></span>
+                <span data-a-strike="true"><span class="a-offscreen">₹4,490</span></span>
+                <span class="a-icon-alt">4.1 out of 5 stars</span>
+                <span class="a-size-base s-underline-text">(18.5K)</span>
+                <i class="a-icon-prime"></i>
+                <div data-cy="delivery-recipe">FREE delivery Tomorrow</div>
+              </div>
+            </body></html>
+            """,
+        ),
+    }
+    fake_engine = _FakeBrowserEngine(pages)
+    app = create_app(db_path=tmp_path / "pdp_enrich.db", browser_engine=fake_engine)
+    client = TestClient(TestServer(app))
+    await client.start_server()
+    try:
+        resp = await client.post(
+            "/api/compare",
+            json={
+                "products": [{"name": "boAt Airdopes 141", "category_group": "electronics_audio"}],
+                "selected_sites": ["flipkart", "amazon_in", "croma"],
+                "filters": {"use_browser_engine": True, "include_demo": False},
+            },
+        )
+        assert resp.status == 200
+        data = await resp.json()
+        prod = data["products"][0]
+        fk_offer = next(s["offer"] for s in prod["offers"] if s["offer"]["site_id"] == "flipkart")
+        assert fk_offer["listed_price"] == 1249.0
+        assert fk_offer["bank_discount"] == 80.0
+        assert fk_offer["dealer_name"] == "SuperComNet"
+        assert fk_offer["warranty_months"] == 12
+        assert "Brand: boAt" in fk_offer["key_specs"]
+        assert "Battery Life: 42 Hours" in fk_offer["key_specs"]
+
+        st_map = {st["site_id"]: st for st in prod["browser_store_statuses"]}
+        assert st_map["flipkart"]["status"] == "live_pdp_verified"
+        assert st_map["flipkart"]["specs_count"] >= 3
+        assert st_map["amazon_in"]["status"] == "live_search"
+        assert st_map["croma"]["status"] == "blocked"
+    finally:
+        await client.close()
+
 

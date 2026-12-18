@@ -1,4 +1,4 @@
-import { escapeHtml, formatEta, formatMoney } from "../utils.js";
+import { escapeHtml, formatEta, formatMoney, formatShippingShort } from "../utils.js";
 
 export function renderCompareTray(trayEl, pinnedOffers, handlers) {
   if (!pinnedOffers.length) {
@@ -103,6 +103,25 @@ export function renderSideCompareModal(modalRoot, pinnedOffers, currency, onClos
     {
       label: "Returns & Warranty",
       render: (i) => `${i.offer.return_days}d return · ${i.offer.warranty_months}m warranty`,
+    },
+    {
+      label: "Delivery Fee Status",
+      render: (i) =>
+        `<strong>${escapeHtml(formatShippingShort(i.offer))}</strong>${
+          i.offer.shipping_fee_note
+            ? `<div class="small muted">${escapeHtml(i.offer.shipping_fee_note)}</div>`
+            : ""
+        }`,
+    },
+    {
+      label: "Product Specifications",
+      render: (i) =>
+        i.offer.key_specs && i.offer.key_specs.length
+          ? `<ul class="why-list" style="margin:0;padding-left:16px;">${i.offer.key_specs
+              .slice(0, 5)
+              .map((sp) => `<li class="small">${escapeHtml(sp)}</li>`)
+              .join("")}</ul>`
+          : `<span class="small muted">Verify Live Price for full specs</span>`,
     },
     {
       label: "Overall Composite Score",

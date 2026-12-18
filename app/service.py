@@ -40,10 +40,11 @@ from app.engine.location import (
     evaluate_site_serviceability,
     resolve_location,
 )
-from app.engine.matcher import normalize_text, split_core_and_unit_tokens
+from app.engine.matcher import match_score, normalize_text, split_core_and_unit_tokens
 from app.engine.optimizer import optimize_basket
 from app.engine.scorer import score_product_offers
 from app.models import (
+    BrowserStoreStatus,
     CompareRequest,
     ComparisonFilters,
     ComparisonResponse,
@@ -55,6 +56,92 @@ from app.models import (
     ScoringWeights,
     VerifyLiveOfferRequest,
 )
+
+
+def _build_browser_store_statuses(
+    valid_sites: list[str],
+    site_map: dict[str, Any],
+    offers: list[DealerOffer],
+    resolved_loc: Any,
+    query_group: str,
+    query_phrase: str,
+    blocked_sites: set[str] | None = None,
+) -> list[BrowserStoreStatus]:
+    blocked_set = set(blocked_sites or ())
+    statuses: list[BrowserStoreStatus] = []
+    for sid in valid_sites:
+        site_obj = site_map.get(sid)
+        if not site_obj:
+            continue
+        can_ship, _ = evaluate_site_serviceability(sid, resolved_loc)
+        cat_ok, _ = evaluate_site_category_compatibility(
+            site_obj.supported_categories,
+            [query_group],
+            is_custom=site_obj.is_custom,
+        )
+        if not can_ship or not cat_ok:
+            continue
+
+        site_offers = [o for o in offers if o.site_id == sid]
+        specs_count = max((len(o.key_specs or []) for o in site_offers), default=0)
+        has_disc = any(o.bank_discount > 0 or o.mrp > o.listed_price for o in site_offers)
+        has_ship_ver = any(getattr(o, "shipping_fee_verified", True) for o in site_offers)
+        direct_url = next((o.product_url for o in site_offers if o.product_url), "") or build_store_search_url(
+            sid, query_phrase, query_group
+        )
+
+        is_pdp_verified = any(
+            o.source_mode == "live_api"
+            and o.price_source_label == "Live Store Page"
+            and "Live DOM verified" in (o.notes or "")
+            for o in site_offers
+        )
+        has_live_page = any(o.price_source_label == "Live Store Page" for o in site_offers)
+        has_live_feed = any(o.source_mode == "live_api" for o in site_offers)
+        is_waf = is_waf_gated_domain(site_obj.domain) or sid in blocked_set
+
+        if is_pdp_verified:
+            status = "live_pdp_verified"
+            parts = ["Live price"]
+            if specs_count:
+                parts.append(f"{specs_count} specs")
+            if any(o.bank_discount > 0 for o in site_offers):
+                parts.append("bank offers")
+            note = f"Virtual browser loaded product page ({', '.join(parts)})"
+        elif has_live_page:
+            status = "live_search"
+            note = "Virtual browser loaded live store search results"
+        elif has_live_feed:
+            status = "live_feed"
+            note = (
+                "Google Shopping live quote (store protects direct bot browsing — use link to verify PIN checkout)"
+                if is_waf
+                else "Live store quote from Google Shopping feed"
+            )
+        elif is_waf:
+            status = "blocked"
+            note = f"{site_obj.name} protects direct automated browsing — click Open to check PIN price"
+        elif site_offers:
+            status = "fallback"
+            note = "Reference catalog estimate (click Search Link to view live price)"
+        else:
+            status = "skipped"
+            note = "No matching item returned in this query"
+
+        statuses.append(
+            BrowserStoreStatus(
+                site_id=sid,
+                site_name=site_obj.name,
+                status=status,
+                offers_found=len(site_offers),
+                specs_count=specs_count,
+                has_discount_info=has_disc,
+                has_verified_shipping=has_ship_ver,
+                note=note,
+                url=direct_url,
+            )
+        )
+    return statuses
 
 
 class ComparisonService:
@@ -368,17 +455,42 @@ class ComparisonService:
                                 merged_offers.append(bo)
                     other_warnings.extend(b_warns)
 
-            # Verify direct product URLs from Google Shopping/Index on live store pages (e.g. Blinkit /prn/)
+            # Verify direct product URLs on live store product pages (flipkart /p/, dmart /product/,
+            # purplle /product/, snapdeal /product/, vijaysales /p/, blinkit /prn/, etc.) to pull
+            # latest prices, bank/coupon discounts, verified shipping fees, and product specifications.
+            blocked_browser_sites: set[str] = set()
+            for warn_txt in other_warnings:
+                low_w = warn_txt.lower()
+                if "blocked automated lookup" in low_w:
+                    for sid, s_obj in site_map.items():
+                        if s_obj.name.lower() in low_w:
+                            blocked_browser_sites.add(sid)
+
             if use_dynamic_browser:
-                to_verify = [
+                to_verify: list[DealerOffer] = []
+                seen_pdp_sites: set[str] = set()
+                pdp_candidates = [
                     o
                     for o in merged_offers
                     if o.source_mode == "live_api"
                     and o.is_direct_product_url
-                    and o.price_source_label != "Live Store Page"
-                    and o.site_id not in dynamic_sites_fetched
                     and not is_waf_gated_domain(o.product_url)
-                ][:8]
+                    and not (o.site_id == "amazon_in" and o.price_source_label == "Live Store Page")
+                    and "Live DOM verified" not in (o.notes or "")
+                ]
+                pdp_candidates.sort(
+                    key=lambda o: (
+                        0 if o.price_source_label == "Live Store Page" else 1,
+                        -match_score(effective_query.name, o.product_title),
+                        o.listed_price,
+                    )
+                )
+                for o in pdp_candidates:
+                    if o.site_id not in seen_pdp_sites:
+                        seen_pdp_sites.add(o.site_id)
+                        to_verify.append(o)
+                        if len(to_verify) >= 7:
+                            break
                 if to_verify:
                     verified_pairs = await asyncio.gather(
                         *(browser_eng.verify_offer(o, site_map.get(o.site_id)) for o in to_verify)
@@ -388,6 +500,8 @@ class ComparisonService:
                         if meta.get("status") == "ok":
                             sources_used.add("browser_engine")
                             verified_by_id[orig_o.id] = new_o
+                        elif meta.get("status") == "blocked":
+                            blocked_browser_sites.add(orig_o.site_id)
                     if verified_by_id:
                         merged_offers = [verified_by_id.get(o.id, o) for o in merged_offers]
 
@@ -511,6 +625,15 @@ class ComparisonService:
             )
             comp.intent_choices = intent_choices
             comp.direct_store_links = direct_links
+            comp.browser_store_statuses = _build_browser_store_statuses(
+                valid_sites,
+                site_map,
+                merged_offers,
+                resolved_loc,
+                query_group,
+                (effective_query.resolved_intent or effective_query.name).strip(),
+                blocked_browser_sites,
+            )
             comp.ai_decision = await generate_product_ai_decision(
                 self.db, comp, resolved_loc.label, http_client=self.llm_http_client
             )
@@ -580,6 +703,9 @@ class ComparisonService:
                     if evaluate_site_serviceability(sid, resolved_loc)[0]
                 ],
             )
+            comp.browser_store_statuses = prod.browser_store_statuses
+            comp.direct_store_links = prod.direct_store_links
+            comp.intent_choices = prod.intent_choices
             comp.ai_decision = _fallback_ai_decision(comp, resolved_loc.label)
             recomputed.append(comp)
 
@@ -679,6 +805,22 @@ class ComparisonService:
         )
         new_comp.direct_store_links = prod.direct_store_links
         new_comp.intent_choices = prod.intent_choices
+        q_group = (
+            (prod.query.category_group or "").strip()
+            or classify_product_category(prod.query.name)["category_group"]
+        )
+        prev_blocked = {
+            st.site_id for st in prod.browser_store_statuses if st.status == "blocked"
+        }
+        new_comp.browser_store_statuses = _build_browser_store_statuses(
+            prev.selected_sites,
+            site_map,
+            replacement_offers,
+            resolved_loc,
+            q_group,
+            (prod.query.resolved_intent or prod.query.name).strip(),
+            prev_blocked,
+        )
         new_comp.ai_decision = _fallback_ai_decision(new_comp, resolved_loc.label)
 
         new_products = [

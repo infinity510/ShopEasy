@@ -176,6 +176,10 @@ async def test_index_and_all_static_modules_served(tmp_path: Path) -> None:
         assert "ShopEasy AI Choice" in ws_text
         assert "~Est." in utils_text
         assert "Live Page" in utils_text
+        assert "renderSpecsGrid" in utils_text
+        assert "formatShippingShort" in utils_text
+        assert "Virtual Browser" in ws_text
+        assert "Product Specifications" in dd_text
         assert "renderSearchLoadingBanner" in utils_text
         assert "ai-loop-orb" in utils_text
         assert "renderPriceSourceBadge" in ws_text

@@ -113,8 +113,8 @@ export function showToast(message, variant = "info") {
 }
 
 export function renderSearchLoadingBanner(
-  title = "AI is searching stores...",
-  subtitle = "Loading live websites, checking stock availability & comparing best prices"
+  title = "Opening virtual browsers across stores...",
+  subtitle = "Checking live website prices, bank discounts, delivery fees & product specifications"
 ) {
   return `
     <div class="ai-loading-banner" role="status" aria-live="polite">
@@ -134,11 +134,47 @@ export function renderSearchLoadingBanner(
   `;
 }
 
+export function formatShippingShort(offer) {
+  if (!offer) return "";
+  const fee = Number(offer.shipping_fee || 0);
+  if (fee > 0) {
+    return offer.shipping_fee_verified === false
+      ? `+${formatMoney(fee)} ship (Est.)`
+      : `+${formatMoney(fee)} ship`;
+  }
+  return offer.shipping_fee_verified === false ? "Check Fee" : "Free Delivery";
+}
+
+export function renderSpecsGrid(specs = []) {
+  if (!Array.isArray(specs) || !specs.length) return "";
+  return `
+    <div class="specs-grid">
+      ${specs
+        .map((line) => {
+          const text = String(line || "");
+          const sep = text.indexOf(":");
+          if (sep > 0 && sep < 38) {
+            const k = text.slice(0, sep).trim();
+            const v = text.slice(sep + 1).trim();
+            return `<div class="spec-item"><span class="spec-item-key">${escapeHtml(
+              k
+            )}:</span><span class="spec-item-val">${escapeHtml(v)}</span></div>`;
+          }
+          return `<div class="spec-item"><span class="spec-item-val">✓ ${escapeHtml(text)}</span></div>`;
+        })
+        .join("")}
+    </div>
+  `;
+}
+
 export function renderPriceSourceBadge(offer, verifiedFallbackLabel = "") {
   if (!offer) return "";
   if (offer.source_mode === "live_api") {
     if (offer.price_source_label === "Live Store Page") {
-      return `<span class="pill pill-success" title="Loaded dynamically from live website DOM via ShopEasy inner browser engine">Live Page</span>`;
+      if ((offer.notes || "").includes("Live DOM verified") && offer.key_specs && offer.key_specs.length) {
+        return `<span class="pill pill-success" title="Virtual browser opened the product page for live price, discounts, delivery fee & specifications">Live + Specs</span>`;
+      }
+      return `<span class="pill pill-success" title="Loaded dynamically from live website DOM via ShopEasy virtual browser engine">Live Page</span>`;
     }
     if (offer.price_source_label === "Store Index Quote") {
       return `<span class="pill pill-success" title="Indexed from public store product listing">Index</span>`;

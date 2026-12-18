@@ -1,4 +1,4 @@
-import { escapeHtml, formatEta, formatMoney, renderPriceSourceBadge, renderSiteMonogram } from "../utils.js";
+import { escapeHtml, formatEta, formatMoney, formatShippingShort, renderPriceSourceBadge, renderSiteMonogram } from "../utils.js";
 
 export function renderDealerMatrix(container, productComp, state, handlers) {
   const {
@@ -116,17 +116,37 @@ export function renderDealerMatrix(container, productComp, state, handlers) {
                     <div class="small muted" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px;">
                       ${escapeHtml(o.product_title)}
                     </div>
+                    ${
+                      (o.key_specs && o.key_specs.length) || o.warranty_months > 0
+                        ? `<div class="small muted" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px;">
+                            ${escapeHtml(
+                              [
+                                ...(o.key_specs || []).slice(0, 2),
+                                o.warranty_months > 0 ? `${o.warranty_months}m warranty` : "",
+                                o.return_days > 0 ? `${o.return_days}d return` : "",
+                              ]
+                                .filter(Boolean)
+                                .slice(0, 3)
+                                .join(" · ")
+                            )}
+                          </div>`
+                        : ""
+                    }
                   </div>
                 </div>
 
                 <div class="deal-strip-meta">
-                  <div style="text-align:right;min-width:86px;">
+                  <div style="text-align:right;min-width:110px;">
                     <div class="small">
                       <strong>${o.product_rating.toFixed(1)}★</strong>
                       <span class="muted">(${o.product_review_count.toLocaleString()})</span>
                     </div>
                     <div class="small" style="color:${item.is_deliverable ? "var(--success)" : "var(--danger)"};font-weight:600;">
-                      ${item.is_deliverable ? `✓ ${escapeHtml(formatEta(eta))}` : "✕ Unavailable"}
+                      ${
+                        item.is_deliverable
+                          ? `✓ ${escapeHtml(formatEta(eta))} · ${escapeHtml(formatShippingShort(o))}`
+                          : "✕ Unavailable"
+                      }
                     </div>
                   </div>
 

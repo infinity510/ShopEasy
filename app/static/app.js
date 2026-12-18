@@ -1,26 +1,26 @@
-import { renderAuthHeader } from "./components/authModal.js?v=20261218n";
-import { renderBasketOptimizer } from "./components/basketOptimizer.js?v=20261218n";
-import { renderCategoryOptionsPage } from "./components/categoryOptions.js?v=20261218n";
-import { renderChatWidget } from "./components/chatWidget.js?v=20261218n";
-import { renderCompareTray, renderSideCompareModal } from "./components/compareDrawer.js?v=20261218n";
-import { renderDealDetailsPage } from "./components/dealDetails.js?v=20261218n";
-import { renderDealerMatrix } from "./components/dealerMatrix.js?v=20261218n";
-import { renderFilterBar } from "./components/filterBar.js?v=20261218n";
+import { renderAuthHeader } from "./components/authModal.js?v=20261218o";
+import { renderBasketOptimizer } from "./components/basketOptimizer.js?v=20261218o";
+import { renderCategoryOptionsPage } from "./components/categoryOptions.js?v=20261218o";
+import { renderChatWidget } from "./components/chatWidget.js?v=20261218o";
+import { renderCompareTray, renderSideCompareModal } from "./components/compareDrawer.js?v=20261218o";
+import { renderDealDetailsPage } from "./components/dealDetails.js?v=20261218o";
+import { renderDealerMatrix } from "./components/dealerMatrix.js?v=20261218o";
+import { renderFilterBar } from "./components/filterBar.js?v=20261218o";
 import {
   formatLocationHelper,
   formatLocationStatus,
   renderSearchPage,
-} from "./components/productQueue.js?v=20261218n";
-import { openSavedListsModal, openSettingsModal } from "./components/settingsModal.js?v=20261218n";
-import { renderSitesPage } from "./components/siteSelector.js?v=20261218n";
-import { renderWinnerSummary } from "./components/winnerSummary.js?v=20261218n";
+} from "./components/productQueue.js?v=20261218o";
+import { openSavedListsModal, openSettingsModal } from "./components/settingsModal.js?v=20261218o";
+import { renderSitesPage } from "./components/siteSelector.js?v=20261218o";
+import { renderWinnerSummary } from "./components/winnerSummary.js?v=20261218o";
 import {
   apiFetch,
   escapeHtml,
   formatMoney,
   renderSearchLoadingBanner,
   showToast,
-} from "./utils.js?v=20261218n";
+} from "./utils.js?v=20261218o";
 
 function defaultFilters() {
   return {
@@ -944,8 +944,8 @@ function renderResultsPage(container) {
       ${
         state.isComparing
           ? renderSearchLoadingBanner(
-              "Refreshing live website prices...",
-              "Checking live stock & updated storefront quotes across your selected stores"
+              "Opening virtual browsers across selected stores...",
+              "Checking live prices, bank discounts, delivery fees & product specifications for your PIN"
             )
           : ""
       }

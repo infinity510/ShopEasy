@@ -185,6 +185,25 @@ class DirectStoreLink(BaseModel):
     url: str
 
 
+class BrowserStoreStatus(BaseModel):
+    site_id: str
+    site_name: str
+    status: Literal[
+        "live_pdp_verified",
+        "live_search",
+        "live_feed",
+        "blocked",
+        "fallback",
+        "skipped",
+    ]
+    offers_found: int = 0
+    specs_count: int = 0
+    has_discount_info: bool = False
+    has_verified_shipping: bool = False
+    note: str = ""
+    url: str = ""
+
+
 class IntentChoice(BaseModel):
     label: str
     query: str
@@ -205,6 +224,7 @@ class ProductComparison(BaseModel):
     price_range: dict[str, float] = Field(default_factory=dict)
     suggested_sites: list[str] = Field(default_factory=list)
     direct_store_links: list[DirectStoreLink] = Field(default_factory=list)
+    browser_store_statuses: list[BrowserStoreStatus] = Field(default_factory=list)
     intent_choices: list[IntentChoice] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
     ai_decision: Optional["AIDecision"] = None

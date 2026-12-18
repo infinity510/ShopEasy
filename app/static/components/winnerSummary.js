@@ -1,4 +1,81 @@
-import { escapeHtml, formatEta, formatMoney, renderPriceSourceBadge, renderSiteMonogram } from "../utils.js";
+import {
+  escapeHtml,
+  formatEta,
+  formatMoney,
+  formatShippingShort,
+  renderPriceSourceBadge,
+  renderSiteMonogram,
+  renderSpecsGrid,
+} from "../utils.js";
+
+function _renderBrowserScanBar(statuses, sites) {
+  if (!Array.isArray(statuses) || !statuses.length) return "";
+  const liveCount = statuses.filter(
+    (s) => s.status === "live_pdp_verified" || s.status === "live_search" || s.status === "live_feed"
+  ).length;
+  const blockedCount = statuses.filter((s) => s.status === "blocked").length;
+
+  const chipsHtml = statuses
+    .map((st) => {
+      const isLive =
+        st.status === "live_pdp_verified" || st.status === "live_search" || st.status === "live_feed";
+      const isBlocked = st.status === "blocked";
+      let statusTag = "Ref";
+      if (st.status === "live_pdp_verified") {
+        statusTag = st.specs_count > 0 ? `Live + ${st.specs_count} Specs` : "Live Page + Fees";
+      } else if (st.status === "live_search") {
+        statusTag = "Live Search";
+      } else if (st.status === "live_feed") {
+        statusTag = "Live Feed";
+      } else if (isBlocked) {
+        statusTag = "Store Gate";
+      }
+      const cls = isLive ? "is-live" : isBlocked ? "is-blocked" : "";
+      const inner = `${renderSiteMonogram(st.site_id, st.site_name, sites, true)}<span>${escapeHtml(
+        st.site_name
+      )}</span><span class="muted">· ${escapeHtml(statusTag)}</span>`;
+      if (st.url) {
+        return `<a class="browser-status-chip ${cls}" href="${escapeHtml(
+          st.url
+        )}" target="_blank" rel="noopener" title="${escapeHtml(st.note)}">${inner}</a>`;
+      }
+      return `<span class="browser-status-chip ${cls}" title="${escapeHtml(st.note)}">${inner}</span>`;
+    })
+    .join("");
+
+  return `
+    <div class="browser-scan-bar">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+        <span class="small" style="font-weight:700;">
+          🌐 Virtual Browser &amp; Live Store Scan (${liveCount} live${
+            blockedCount ? ` · ${blockedCount} anti-bot protected` : ""
+          })
+        </span>
+        <span class="small muted">Tap any store chip to open its live store page directly</span>
+      </div>
+      <div class="browser-scan-pills">${chipsHtml}</div>
+    </div>
+  `;
+}
+
+function _renderProductSpecsOverview(productComp) {
+  const offers = productComp.offers || [];
+  const donor =
+    [productComp.best_overall, ...offers].find(
+      (item) => item && item.offer && Array.isArray(item.offer.key_specs) && item.offer.key_specs.length > 0
+    ) || null;
+  if (!donor) return "";
+  const specs = donor.offer.key_specs.slice(0, 6);
+  return `
+    <div class="panel" style="padding:12px 16px;margin-top:12px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;">
+        <strong style="font-size:13.5px;">Key Product Specifications</strong>
+        <span class="small muted">Extracted from ${escapeHtml(donor.offer.site_name)}</span>
+      </div>
+      ${renderSpecsGrid(specs)}
+    </div>
+  `;
+}
 
 function _podiumCard(slotLabel, cardClass, pillClass, scored, currency, sites, qty) {
   if (!scored) return "";
@@ -64,8 +141,23 @@ function _podiumCard(slotLabel, cardClass, pillClass, scored, currency, sites, q
           <div class="small" style="margin-top:4px;color:${
             scored.is_deliverable ? "var(--success)" : "var(--danger)"
           };font-weight:600;">
-            ${scored.is_deliverable ? `✓ ${escapeHtml(formatEta(eta))}` : "✕ Unavailable"}
+            ${
+              scored.is_deliverable
+                ? `✓ ${escapeHtml(formatEta(eta))} · ${escapeHtml(formatShippingShort(o))}`
+                : "✕ Unavailable"
+            }
           </div>
+          ${
+            o.warranty_months > 0 || (o.key_specs && o.key_specs.length)
+              ? `<div class="small muted" style="margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:210px;">
+                  ${escapeHtml(
+                    o.key_specs && o.key_specs.length
+                      ? o.key_specs[0]
+                      : `${o.warranty_months}m warranty · ${o.return_days}d return`
+                  )}
+                </div>`
+              : ""
+          }
         </div>
         <div style="text-align:right;">
           <div class="small">
@@ -295,12 +387,14 @@ export function renderWinnerSummary(productComp, currency, sites = []) {
         </div>
       </div>
       ${warningsHtml}
+      ${_renderBrowserScanBar(productComp.browser_store_statuses, sites)}
       ${aiBannerHtml}
       <div class="podium-grid">
         ${cards
           .map((c) => _podiumCard(c.label, c.cls, c.pill, c.scored, currency, sites, qty))
           .join("")}
       </div>
+      ${_renderProductSpecsOverview(productComp)}
     </div>
   `;
 }

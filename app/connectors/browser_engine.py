@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
+from datetime import datetime
 import json
 import os
 import re
@@ -685,11 +686,19 @@ def extract_purplle_search_offers(
         if "₹" not in card_text or len(card_text) > 700:
             continue
 
-        title = (link_el.get("title") or link_el.get_text(" ", strip=True)).strip()
+        title = (link_el.get("title") or "").strip()
         if len(title) < 6:
-            # Purplle places promo prefix ('2 offers | ', 'CHOOSE A FREE GIFT | ') before long product title
-            segments = [s.strip() for s in card_text.split("|") if len(s.strip()) >= 12 and "₹" not in s and "%" not in s]
-            title = segments[0] if segments else title
+            # Purplle places promo prefix ('2 offers | ', 'CHOOSE A FREE GIFT | ') before full product title
+            segments = [
+                s.strip()
+                for s in card_text.split("|")
+                if len(s.strip()) >= 12
+                and "₹" not in s
+                and not re.search(r"\b\d+\s*%\s*off\b", s, re.I)
+                and not re.match(r"^(?:choose a free gift|\d+\s+offers?|free gift|bestseller|ad)\b", s.strip(), re.I)
+            ]
+            title = max(segments, key=len) if segments else link_el.get_text(" ", strip=True).strip()
+        title = re.sub(r"^(?:choose a free gift|\d+\s+offers?|free gift)\s*", "", title, flags=re.I).strip()
         if not _is_relevant_card(query, title, cat_group):
             continue
         seen_hrefs.add(href)
@@ -873,6 +882,409 @@ def _extract_product_json_ld(soup: BeautifulSoup) -> dict[str, Any]:
     return {}
 
 
+_SPEC_UI_NOISE = (
+    "my profile",
+    "become a seller",
+    "add to cart",
+    "buy now",
+    "show more",
+    "view details",
+    "see other sellers",
+    "login",
+    "sign in",
+    "cookie",
+    "copyright",
+    "all rights reserved",
+    "skip to main",
+    "notify me",
+    "recently viewed",
+    "sponsored",
+    "ratings & reviews",
+    "questions and answers",
+    "free delivery",
+    "apply",
+)
+
+
+def _clean_spec_item(raw: str) -> str:
+    txt = re.sub(r"\s+", " ", (raw or "").replace("\xa0", " ")).strip(" |-•·:\t\n")
+    if not txt or len(txt) < 4 or len(txt) > 115:
+        return ""
+    low = txt.lower()
+    if any(noise in low for noise in _SPEC_UI_NOISE):
+        return ""
+    if "₹" in txt or re.search(r"\b\d+\s*%\s*off\b", low):
+        return ""
+    return txt
+
+
+def _add_spec(specs: list[str], seen: set[str], raw: str, limit: int = 10) -> None:
+    if len(specs) >= limit:
+        return
+    cleaned = _clean_spec_item(raw)
+    if not cleaned:
+        return
+    key = re.sub(r"[^a-z0-9]+", "", cleaned.lower())
+    if len(key) < 4 or key in seen:
+        return
+    seen.add(key)
+    specs.append(cleaned)
+
+
+def _extract_bank_discount_and_offer(
+    soup: BeautifulSoup,
+    host: str,
+    page_text: str,
+    listed_price: Optional[float],
+) -> tuple[float, str]:
+    """Extract live coupon / bank card cashback or instant discounts from rendered PDP."""
+    snippets: list[str] = []
+    if "amazon." in host:
+        for el in soup.select(
+            "#sopp_feature_div, #promoPriceBlockMessage_feature_div, "
+            "#couponBadgeRegularVpc, #itembox-InstantBankDiscount, .vsx-offers-desktop-item"
+        )[:6]:
+            t = el.get_text(" ", strip=True)
+            if t:
+                snippets.append(t[:260])
+
+    for marker in ("Bank offers", "Available offers", "Available Offers", "Instant Discount", "Offers | Coupons"):
+        idx = page_text.find(marker)
+        if idx != -1:
+            snippets.append(page_text[idx : idx + 650])
+
+    # Case-insensitive fallback scan for bank offer / coupon phrases
+    if not snippets:
+        for m in re.finditer(
+            r"(?:save\s*₹\s*\d+[^|]{0,50}coupon|"
+            r"(?:flat|get)\s*(?:₹|rs\.?)\s*\d+(?:,\d+)*[^|]{0,70}(?:bank|card|upi|cashback|instant discount)|"
+            r"\d+(?:\.\d+)?%\s*(?:instant discount|cashback)[^|]{0,80}(?:bank|card|emi|axis|sbi|hdfc|icici|kotak))",
+            page_text[:18000],
+            re.I,
+        ):
+            snippets.append(m.group(0))
+            if len(snippets) >= 4:
+                break
+
+    combined = " | ".join(snippets)
+    if not combined:
+        return 0.0, ""
+
+    best_amt = 0.0
+    best_label = ""
+    max_cap = min(15000.0, (listed_price * 0.45) if listed_price and listed_price > 0 else 5000.0)
+
+    def _consider(amt: Optional[float], label: str) -> None:
+        nonlocal best_amt, best_label
+        if amt is None or amt <= 0 or amt > max_cap:
+            return
+        if amt > best_amt:
+            best_amt = round(amt, 2)
+            best_label = re.sub(r"\s+", " ", label).strip(" |-•")[:90]
+
+    # 1. Flipkart style: "₹80 off | Apply | Flipkart Axis | Credit Card • Cashback"
+    for m in re.finditer(
+        r"(?:₹|rs\.?)\s*(\d+(?:,\d+)*)\s*off\s*\|\s*(?:Apply\s*\|\s*)?([^|]{3,40}(?:\|\s*Credit Card[^|]{0,30}|\|\s*Debit Card[^|]{0,30})?)",
+        combined,
+        re.I,
+    ):
+        val = parse_price(m.group(1))
+        desc = m.group(2).replace("|", " ").strip()
+        _consider(val, f"{desc} (₹{int(val) if val else 0} off)")
+
+    # 2. Percentage + cap + bank (e.g. Vijay Sales / Amazon): "7.5% Instant Discount Upto Rs.2,000 on American Express"
+    for m in re.finditer(
+        r"(\d+(?:\.\d+)?)\s*%\s*(?:Instant\s+Discount|Cashback)\s*(?:Up\s*to|Upto|Max)\s*(?:₹|Rs\.?)\s*(\d+(?:,\d+)*)(?:\s+on\s+([^|.]{3,45}))?",
+        combined,
+        re.I,
+    ):
+        pct = float(m.group(1))
+        cap_v = parse_price(m.group(2))
+        bank = (m.group(3) or "Eligible Card").strip()
+        if cap_v and listed_price and 0 < pct <= 35:
+            est = min(round(listed_price * (pct / 100.0), 0), cap_v)
+            _consider(est, f"{pct:g}% instant discount up to ₹{int(cap_v)} on {bank}")
+        elif cap_v and 0 < pct <= 35:
+            _consider(cap_v, f"{pct:g}% instant discount up to ₹{int(cap_v)} on {bank}")
+
+    # 3. Flat Rs/₹ instant discount or cashback: "Flat Rs.1500 Instant Discount on ICICI Bank Credit Card"
+    for m in re.finditer(
+        r"(?:flat|get|extra)\s*(?:₹|rs\.?)\s*(\d+(?:,\d+)*)\s*(?:instant\s+)?(?:discount|off|cashback)(?:\s+(?:on|with)\s+([^|.]{3,48}))?",
+        combined,
+        re.I,
+    ):
+        val = parse_price(m.group(1))
+        bank = (m.group(2) or "Bank / Card Offer").strip()
+        _consider(val, f"₹{int(val) if val else 0} off on {bank}")
+
+    # 4. Coupon savings: "Save ₹50 with coupon" / "Apply ₹100 coupon"
+    for m in re.finditer(
+        r"(?:save|apply)\s*(?:₹|rs\.?)\s*(\d+(?:,\d+)*)\s*(?:with\s+)?coupon",
+        combined,
+        re.I,
+    ):
+        val = parse_price(m.group(1))
+        _consider(val, f"Store Coupon: Save ₹{int(val) if val else 0}")
+
+    if best_amt > 0:
+        return best_amt, best_label
+    return 0.0, ""
+
+
+_FLIPKART_SPEC_STOPWORDS = (
+    "questions and answers",
+    "ratings & reviews",
+    "similar products",
+    "might be interested",
+    "frequently bought",
+    "you might also like",
+    "manufacturer, packer",
+)
+
+
+def _extract_product_specifications(
+    soup: BeautifulSoup,
+    host: str,
+    ld: dict[str, Any],
+    page_text: str,
+    title: str,
+) -> list[str]:
+    """Extract clean, high-signal product specifications & highlights from live PDP DOM."""
+    specs: list[str] = []
+    seen: set[str] = set()
+
+    # 0. Structured JSON-LD additionalProperty / attributes when present
+    add_props = ld.get("additionalProperty")
+    if isinstance(add_props, list):
+        for prop in add_props[:10]:
+            if isinstance(prop, dict):
+                k = str(prop.get("name") or "").strip()
+                v = str(prop.get("value") or "").strip()
+                if k and v:
+                    _add_spec(specs, seen, f"{k}: {v}")
+
+    if "amazon." in host:
+        for tr in soup.select(
+            "#productOverview_feature_div tr, #productDetails_techSpec_section_1 tr, "
+            "#productDetails_detailBullets_sections1 tr"
+        )[:12]:
+            cells = tr.select("th, td")
+            if len(cells) >= 2:
+                k = cells[0].get_text(" ", strip=True)
+                v = cells[1].get_text(" ", strip=True)
+                if k and v and len(k) <= 45 and len(v) <= 80:
+                    _add_spec(specs, seen, f"{k}: {v}")
+        for li in soup.select("#feature-bullets li, #detailBullets_feature_div li")[:8]:
+            _add_spec(specs, seen, li.get_text(" ", strip=True))
+
+    elif "flipkart." in host:
+        main_txt = (soup.find("main") or soup.body or soup).get_text(" | ", strip=True)
+        spec_m = re.search(
+            r"\bSpecifications\b\s*\|(.*?)(?:Questions and Answers|Ratings & Reviews|Similar products|$)",
+            main_txt,
+            re.I,
+        )
+        if spec_m:
+            block = spec_m.group(1)[:1600]
+            segs = [s.strip() for s in block.split("|") if s.strip()]
+            known_keys = {
+                "brand", "model", "model id", "model name", "model number", "color", "brand color",
+                "headphone type", "connectivity", "type", "ideal for", "fabric", "fit", "pattern",
+                "sleeve", "pack of", "sales package", "in the box", "capacity", "ram", "internal storage",
+                "storage", "processor", "operating system", "display size", "battery capacity",
+                "battery life", "battery", "bluetooth version", "driver size", "noise cancellation",
+                "play time", "charging time", "water resistant", "deep bass", "inline remote",
+                "microphone", "shelf life", "quantity", "weight", "flavor", "organic", "warranty",
+                "material", "size", "ingredients", "domestic warranty", "warranty summary",
+            }
+            skip_headers = {"description", "warranty", "manufacturer info", "show more", "general", "in the box"}
+            i = 0
+            while i < len(segs) and len(specs) < 10:
+                seg_low = segs[i].lower()
+                if any(st in seg_low for st in _FLIPKART_SPEC_STOPWORDS):
+                    break
+                if seg_low in skip_headers:
+                    i += 1
+                    continue
+                if seg_low in known_keys and i + 1 < len(segs):
+                    val = segs[i + 1]
+                    if val.lower() not in skip_headers and len(val) <= 75 and "₹" not in val:
+                        _add_spec(specs, seen, f"{segs[i]}: {val}")
+                        i += 2
+                        continue
+                i += 1
+        # Highlight bullets when available
+        for ul in soup.select("div.xFVion ul, ul._7eSDEz, ul.G4BRas")[:2]:
+            for li in ul.select("li")[:6]:
+                _add_spec(specs, seen, li.get_text(" ", strip=True))
+
+    elif "dmart." in host:
+        main_txt = (soup.find("main") or soup.body or soup).get_text(" | ", strip=True)
+        hl_m = re.search(
+            r"(?:Product Highlights|Highlights)\s*:\s*\|(.*?)(?:Disclaimer|Frequently Bought|Similar Products|$)",
+            main_txt,
+            re.I,
+        )
+        if hl_m:
+            raw_block = hl_m.group(1)[:900]
+            for seg in raw_block.split("|"):
+                s = seg.strip()
+                if s.startswith("-") or ":" in s:
+                    _add_spec(specs, seen, s)
+        for kv_m in re.finditer(
+            r"\b(Country Of Origin|Shelf Life|Net Weight|Pack Type|Food Preference)\b\s*[:|]\s*([^|]{2,40})",
+            main_txt,
+            re.I,
+        ):
+            _add_spec(specs, seen, f"{kv_m.group(1)}: {kv_m.group(2)}")
+
+    elif "snapdeal." in host:
+        for li in soup.select("div.spec-body li, ul.dtls-list li, .product-spec li")[:10]:
+            _add_spec(specs, seen, li.get_text(" ", strip=True))
+        if len(specs) < 4:
+            hl_m = re.search(r"\bHighlights\b\s*\|(.*?)(?:Specifications|Description|Delivery|$)", page_text, re.I)
+            if hl_m:
+                for seg in hl_m.group(1)[:900].split("|"):
+                    if ":" in seg or len(seg.strip()) >= 8:
+                        _add_spec(specs, seen, seg)
+        sp_m = re.search(r"\bSpecifications\b\s*\|(.*?)(?:Delivery|Return|$)", page_text, re.I)
+        if sp_m:
+            segs = [s.strip() for s in sp_m.group(1)[:700].split("|") if s.strip()]
+            for i in range(len(segs) - 1):
+                if any(k in segs[i].lower() for k in ("country of origin", "generic name", "net contents", "brand")):
+                    _add_spec(specs, seen, f"{segs[i]}: {segs[i+1]}")
+
+    elif "purplle." in host:
+        bb_m = re.search(r"Best Before\s*:?\s*\|?\s*([0-9]{1,2}\s+[A-Za-z]+\s+\d{4})", page_text, re.I)
+        if bb_m:
+            _add_spec(specs, seen, f"Best Before: {bb_m.group(1)}")
+        cat_m = re.search(r"(#\d+\s+Best Seller(?:\s+In\s+[^|]{3,30})?)", page_text, re.I)
+        if cat_m:
+            _add_spec(specs, seen, cat_m.group(1))
+        for kv_m in re.finditer(
+            r"\b(Skin Type|Hair Type|Concern|Benefits|Key Ingredients|Formulation|Container Type|Finish)\b\s*[:|]\s*([^|]{3,65})",
+            page_text[:12000],
+            re.I,
+        ):
+            _add_spec(specs, seen, f"{kv_m.group(1)}: {kv_m.group(2)}")
+
+    elif "vijaysales." in host:
+        kf_m = re.search(r"\bKey Features\b\s*\|(.*?)(?:Specification|Warranty|Offers|$)", page_text, re.I)
+        if kf_m:
+            segs = [s.strip() for s in kf_m.group(1)[:900].split("|") if s.strip()]
+            i = 0
+            while i < len(segs) and len(specs) < 8:
+                if i + 1 < len(segs) and segs[i + 1].startswith(":"):
+                    _add_spec(specs, seen, f"{segs[i]} {segs[i + 1]}")
+                    i += 2
+                else:
+                    _add_spec(specs, seen, segs[i])
+                    i += 1
+        sp_m = re.search(r"\bWarranty\b\s*\|\s*(\d+\s*(?:Year|Month)[^|]{0,50})", page_text, re.I)
+        if sp_m:
+            _add_spec(specs, seen, f"Warranty: {sp_m.group(1)}")
+
+    # Universal JSON-LD attributes & concise description fallback
+    for attr_key, label in (("model", "Model"), ("color", "Color"), ("material", "Material"), ("size", "Size")):
+        val = ld.get(attr_key)
+        if isinstance(val, str) and val.strip():
+            _add_spec(specs, seen, f"{label}: {val.strip()}")
+
+    if len(specs) < 3:
+        desc = str(ld.get("description") or "").strip()
+        if desc:
+            for sent in re.split(r"[.;\n]+", desc):
+                s = sent.strip()
+                if len(s) >= 15 and title.lower()[:20] not in s.lower() and not re.match(r"^(?:buy|shop|order)\b", s, re.I):
+                    _add_spec(specs, seen, s)
+                    if len(specs) >= 5:
+                        break
+
+    return specs
+
+
+def _extract_policy_and_eta(
+    page_text: str,
+    deliv_extract_text: str,
+    host: str,
+    cat_group_hint: str = "",
+) -> dict[str, Any]:
+    """Extract warranty months, return policy days, COD flag, and delivery ETA days."""
+    result: dict[str, Any] = {}
+    sample = f"{deliv_extract_text} | {page_text[:18000]}"
+
+    if "no warranty" in sample.lower() or "without warranty" in sample.lower():
+        result["warranty_months"] = 0
+    else:
+        wm = re.search(
+            r"(?:warranty(?:\s+summary)?|warranty\s*:|with\s+.*?\bwarranty)[^|]{0,35}?\b(\d+)\s*(years?|yrs?|months?|mos?)\b|"
+            r"\b(\d+)\s*(years?|months?)\s+(?:manufacturer\s+|brand\s+|product\s+|domestic\s+)?warranty\b|"
+            r"\b(\d+)\s+year\s+with\s+(?:flipkart|brand|amazon)\b",
+            sample,
+            re.I,
+        )
+        if wm:
+            num_str = wm.group(1) or wm.group(3) or wm.group(5)
+            unit_str = (wm.group(2) or wm.group(4) or "year").lower()
+            if num_str:
+                months = int(num_str) * (12 if unit_str.startswith("y") else 1)
+                if 0 <= months <= 120:
+                    result["warranty_months"] = months
+        elif cat_group_hint.startswith("groceries"):
+            result["warranty_months"] = 0
+
+    if "non-returnable" in sample.lower() or "no return" in sample.lower():
+        result["return_days"] = 0
+    else:
+        rm = re.search(
+            r"\b(\d+)\s*[- ]*days?\s*(?:replacement|return|exchange)(?:\s+policy|\s+guarantee)?\b",
+            sample,
+            re.I,
+        )
+        if rm:
+            rdays = int(rm.group(1))
+            if 0 <= rdays <= 90:
+                result["return_days"] = rdays
+
+    low_sample = sample.lower()
+    if "cash on delivery not available" in low_sample or "cod not available" in low_sample or "prepaid only" in low_sample:
+        result["cod_available"] = False
+    elif "cash on delivery" in low_sample or "pay on delivery" in low_sample:
+        result["cod_available"] = True
+
+    d_low = f"{deliv_extract_text} {page_text[:6000]}".lower()
+    if "blinkit." in host or "today" in d_low or "same day" in d_low or re.search(r"\b\d+\s*mins?\b", d_low):
+        result["delivery_days"] = 0
+    elif "tomorrow" in d_low:
+        result["delivery_days"] = 1
+    else:
+        dm_range = re.search(r"(?:deliver(?:ed|y)\s+in|arrives\s+in)\s*(\d+)(?:\s*-\s*(\d+))?\s*days?", d_low)
+        if dm_range:
+            d1 = int(dm_range.group(1))
+            d2 = int(dm_range.group(2)) if dm_range.group(2) else d1
+            result["delivery_days"] = min(30, round((d1 + d2) / 2))
+        else:
+            dt_m = re.search(
+                r"delivery\s+by\s*\|?\s*(?:[a-z]+,\s*)?(\d{1,2})\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)",
+                d_low,
+            )
+            if dt_m:
+                months_map = {"jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6, "jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12}
+                day_num = int(dt_m.group(1))
+                mon_num = months_map[dt_m.group(2)]
+                now = datetime.now()
+                try:
+                    target = datetime(now.year, mon_num, day_num)
+                    if (target - now).days < -30:
+                        target = datetime(now.year + 1, mon_num, day_num)
+                    diff = max(1, min(14, (target.date() - now.date()).days))
+                    result["delivery_days"] = diff
+                except ValueError:
+                    pass
+
+    return result
+
+
 def extract_live_product_page(
     html: str,
     url: str,
@@ -1025,9 +1437,24 @@ def extract_live_product_page(
         sel_el = soup.select_one("#sellerName span, #sellerName")
         if sel_el and not dealer_name:
             dealer_name = sel_el.get_text(" ", strip=True).split()[0]
+        if not dealer_name:
+            sel_m = re.search(
+                r"\bSeller:\s*([A-Za-z0-9][A-Za-z0-9 .&_-]{1,35}?)(?:\s*\||\s*See other|\s*[1-5]\.\d|$)",
+                page_text,
+            )
+            if sel_m:
+                dealer_name = sel_m.group(1).strip()
         del_el = soup.select_one("[id*='delivery'], div.hVvnXm")
         if del_el:
             deliv_extract_text = del_el.get_text(" ", strip=True)
+        if not deliv_extract_text:
+            dd_m = re.search(
+                r"Delivery details[^|]{0,80}(?:\|[^|]{1,45}){0,3}|Free\s+(?:Delivery|Shipping)\b[^|]{0,40}",
+                page_text,
+                re.I,
+            )
+            if dd_m:
+                deliv_extract_text = dd_m.group(0)
         if "sold out" in page_text[:3000].lower() or "currently out of stock" in page_text[:3000].lower():
             in_stock = False
 
@@ -1060,6 +1487,14 @@ def extract_live_product_page(
         if og_p and og_p.get("content"):
             price = parse_price(og_p["content"])
 
+    if "amazon." in host and not title and price is None and not soup.select_one("#productTitle"):
+        return {
+            "status": "blocked",
+            "site_id": site_id,
+            "site_name": site_name,
+            "message": "Amazon returned a verification page instead of product details.",
+        }
+
     if not title and price is None:
         return {
             "status": "partial",
@@ -1078,6 +1513,10 @@ def extract_live_product_page(
         listed_price=price,
         shipping_rate_value=shipping_rate_val,
     )
+    bank_discount, bank_offer_text = _extract_bank_discount_and_offer(soup, host, page_text, price)
+    key_specs = _extract_product_specifications(soup, host, ld, page_text, title)
+    policy_eta = _extract_policy_and_eta(page_text, deliv_extract_text, host)
+
     return {
         "status": "ok",
         "site_id": site_id,
@@ -1089,6 +1528,13 @@ def extract_live_product_page(
         "shipping_fee": shipping_fee,
         "shipping_fee_verified": ship_verified,
         "shipping_fee_note": ship_note,
+        "bank_discount": bank_discount,
+        "bank_offer_text": bank_offer_text,
+        "key_specs": key_specs,
+        "warranty_months": policy_eta.get("warranty_months"),
+        "return_days": policy_eta.get("return_days"),
+        "cod_available": policy_eta.get("cod_available"),
+        "delivery_days": policy_eta.get("delivery_days"),
         "product_rating": min(5.0, float(rating)) if rating is not None else None,
         "product_review_count": review_count or None,
         "dealer_name": dealer_name or site_name,
@@ -1109,7 +1555,7 @@ class ChromiumEngine:
         self._tmp_dir: Optional[str] = None
         self._ws_browser: Optional[str] = None
         self._start_lock = asyncio.Lock()
-        self._tab_sem = asyncio.Semaphore(4)
+        self._tab_sem = asyncio.Semaphore(5)
         self._http_sess: Optional[aiohttp.ClientSession] = None
         self._cache: dict[str, tuple[float, BrowserFetchResult]] = {}
 
@@ -1456,9 +1902,27 @@ class ChromiumEngine:
             new_mrp = details.get("mrp")
             updates["mrp"] = float(new_mrp) if isinstance(new_mrp, (int, float)) and new_mrp >= new_price else max(float(new_price), float(offer.mrp or new_price))
         if isinstance(details.get("shipping_fee"), (int, float)):
-            updates["shipping_fee"] = float(details["shipping_fee"])
-            updates["shipping_fee_verified"] = bool(details.get("shipping_fee_verified", False))
-            updates["shipping_fee_note"] = str(details.get("shipping_fee_note") or "")
+            new_ship_ver = bool(details.get("shipping_fee_verified", False))
+            if new_ship_ver or not offer.shipping_fee_verified or offer.shipping_fee == 0.0:
+                updates["shipping_fee"] = float(details["shipping_fee"])
+                updates["shipping_fee_verified"] = new_ship_ver
+                updates["shipping_fee_note"] = str(details.get("shipping_fee_note") or "")
+        new_bank = details.get("bank_discount")
+        if isinstance(new_bank, (int, float)) and new_bank > offer.bank_discount:
+            updates["bank_discount"] = float(new_bank)
+            updates["bank_offer_text"] = str(details.get("bank_offer_text") or "")
+        elif details.get("bank_offer_text") and not offer.bank_offer_text:
+            updates["bank_offer_text"] = str(details["bank_offer_text"])
+        if isinstance(details.get("key_specs"), list) and details["key_specs"]:
+            updates["key_specs"] = [str(s) for s in details["key_specs"][:10] if s]
+        if isinstance(details.get("warranty_months"), int):
+            updates["warranty_months"] = details["warranty_months"]
+        if isinstance(details.get("return_days"), int):
+            updates["return_days"] = details["return_days"]
+        if isinstance(details.get("cod_available"), bool):
+            updates["cod_available"] = details["cod_available"]
+        if isinstance(details.get("delivery_days"), int):
+            updates["delivery_days"] = details["delivery_days"]
         if details.get("in_stock") is False:
             updates["in_stock"] = False
             updates["stock_count"] = 0
@@ -1474,6 +1938,8 @@ class ChromiumEngine:
             "Amazon Verified Seller",
             "Flipkart Verified Seller",
             "DMart Ready Official",
+            "Purplle Official",
+            "Snapdeal Seller",
             "",
         }
         if details.get("dealer_name") and offer.dealer_name in generic_dealers:
