@@ -26,6 +26,9 @@ from bs4 import BeautifulSoup
 
 from app.connectors.serpapi_shopping import (
     _parse_pack_metadata_from_title,
+    has_out_of_stock_jsonld_availability,
+    infer_design_style,
+    looks_out_of_stock,
     parse_delivery_fee,
     parse_price,
 )
@@ -238,6 +241,107 @@ def _merge_brand_and_title(parts: list[str]) -> str:
     return f"{first} {rest}".strip()
 
 
+def _select_distinct_ranked_offers(
+    candidates: list[tuple[float, DealerOffer]],
+    max_offers: int,
+) -> list[DealerOffer]:
+    """Sort candidates by relevance then price, removing identical URL/seller/title duplicates."""
+    candidates.sort(key=lambda pair: (-round(pair[0], 3), pair[1].listed_price))
+    selected: list[DealerOffer] = []
+    seen_sig: set[tuple[str, float, str]] = set()
+    for _, offer in candidates:
+        url_path = (urlparse(offer.product_url).path or "").strip().lower()
+        identity = url_path or (offer.dealer_name or "").strip().lower()
+        sig = (normalize_text(offer.product_title), round(float(offer.listed_price), 2), identity)
+        if sig in seen_sig:
+            continue
+        seen_sig.add(sig)
+        selected.append(offer)
+        if len(selected) >= max_offers:
+            break
+    return selected
+
+
+def _clean_product_image_url(raw_url: str, base_url: str) -> str:
+    """Validate and absolutize a real product photo URL, skipping badges/icons/sprites."""
+    raw = (raw_url or "").strip()
+    if not raw or raw.startswith("data:") or raw.startswith("blob:"):
+        return ""
+    if raw.startswith("//"):
+        raw = "https:" + raw
+    elif raw.startswith("/"):
+        raw = urljoin(base_url, raw)
+    if not raw.startswith(("http://", "https://")):
+        return ""
+    low = raw.lower()
+    if low.endswith(".svg") or any(
+        bad in low
+        for bad in (
+            "/fa_",
+            "assured",
+            "transparent-pixel",
+            "grey-pixel",
+            "sprite",
+            "favicon",
+            "/icon",
+            "-icon",
+            "placeholder",
+            "badge",
+            "promo",
+            "1x1",
+        )
+    ):
+        return ""
+    return raw
+
+
+def _extract_best_card_image(card: Any, base_url: str, priority_selectors: tuple[str, ...] = ()) -> str:
+    if not card:
+        return ""
+    imgs: list[Any] = []
+    for sel in priority_selectors:
+        imgs.extend(card.select(sel))
+    imgs.extend(card.select("img"))
+    seen_imgs: set[int] = set()
+    for img in imgs:
+        if id(img) in seen_imgs:
+            continue
+        seen_imgs.add(id(img))
+        for attr in ("src", "data-src", "data-lazy-src", "data-original"):
+            cand = _clean_product_image_url(str(img.get(attr) or ""), base_url)
+            if cand:
+                return cand
+        srcset = str(img.get("srcset") or "").strip()
+        if srcset:
+            first_part = srcset.split(",")[0].strip().split()[0]
+            cand = _clean_product_image_url(first_part, base_url)
+            if cand:
+                return cand
+    return ""
+
+
+def _extract_pdp_image(soup: BeautifulSoup, ld: dict[str, Any], base_url: str) -> str:
+    ld_img = ld.get("image")
+    if isinstance(ld_img, list) and ld_img:
+        ld_img = ld_img[0]
+    if isinstance(ld_img, dict):
+        ld_img = ld_img.get("url") or ld_img.get("contentUrl")
+    if isinstance(ld_img, str):
+        cleaned = _clean_product_image_url(ld_img, base_url)
+        if cleaned:
+            return cleaned
+    og_img = soup.find("meta", attrs={"property": "og:image"}) or soup.find("meta", attrs={"name": "og:image"})
+    if og_img and og_img.get("content"):
+        cleaned = _clean_product_image_url(str(og_img["content"]), base_url)
+        if cleaned:
+            return cleaned
+    return _extract_best_card_image(
+        soup.find("main") or soup.body or soup,
+        base_url,
+        priority_selectors=("#landingImage", "#imgTagWrapperId img", "img[src*='rukminim']", "img[src*='m.media-amazon']"),
+    )
+
+
 def extract_amazon_search_offers(
     html: str,
     query: ProductQuery,
@@ -326,7 +430,7 @@ def extract_amazon_search_offers(
         stock_count: Optional[int] = None
         in_stock = True
         card_low = card.get_text(" ", strip=True).lower()
-        if "currently unavailable" in card_low or "out of stock" in card_low:
+        if looks_out_of_stock(card_low):
             continue
         else:
             st_m = re.search(r"only\s+(\d+)\s+left in stock", card_low)
@@ -343,6 +447,7 @@ def extract_amazon_search_offers(
         pack_label, pack_grams, unit_type = _parse_pack_metadata_from_title(title)
         brand = h2_parts[0] if len(h2_parts) >= 2 else (title.split()[0] if title.split() else "")
         sponsored = bool(card.select_one(".puis-sponsored-label-text"))
+        image_url = _extract_best_card_image(card, "https://www.amazon.in", priority_selectors=("img.s-image",))
 
         note = "Loaded live via inner Chromium engine from Amazon.in search"
         if detected_loc:
@@ -378,6 +483,8 @@ def extract_amazon_search_offers(
             cod_available=True,
             product_url=product_url,
             is_direct_product_url=True,
+            image_url=image_url,
+            design_style=infer_design_style(title),
             price_source_label="Live Store Page",
             source_mode="live_api",
             notes=note,
@@ -391,8 +498,7 @@ def extract_amazon_search_offers(
         rel = match_score(query.name, title) + w_bonus - (0.08 if sponsored else 0.0)
         candidates.append((rel, offer))
 
-    candidates.sort(key=lambda pair: (-pair[0], pair[1].listed_price))
-    return [pair[1] for pair in candidates[:max_offers]]
+    return _select_distinct_ranked_offers(candidates, max_offers)
 
 
 def extract_flipkart_search_offers(
@@ -484,12 +590,17 @@ def extract_flipkart_search_offers(
             title = f"{title} ({pack_label})"
 
         low_card = card_text.lower()
-        if "out of stock" in low_card or "currently unavailable" in low_card or "sold out" in low_card:
+        if looks_out_of_stock(low_card):
             continue
         in_stock = True
         is_assured = bool(card.select_one('img[src*="fa_"]')) or "assured" in low_card
         product_url = urljoin("https://www.flipkart.com", clean_path)
         brand = title.split()[0] if title.split() else ""
+        image_url = _extract_best_card_image(
+            card,
+            "https://www.flipkart.com",
+            priority_selectors=("img[src*='rukminim']", "img[src*='/image/']"),
+        )
         ship_ctx = " ".join(
             m.group(0)
             for m in re.finditer(r"[^|]*(?:delivery|shipping|assured|free)[^|]*", card_text, re.I)
@@ -527,6 +638,8 @@ def extract_flipkart_search_offers(
             cod_available=True,
             product_url=product_url,
             is_direct_product_url=True,
+            image_url=image_url,
+            design_style=infer_design_style(title),
             price_source_label="Live Store Page",
             source_mode="live_api",
             notes="Loaded live via inner Chromium engine from Flipkart search",
@@ -540,8 +653,7 @@ def extract_flipkart_search_offers(
         rel = match_score(query.name, title) + w_bonus
         candidates.append((rel, offer))
 
-    candidates.sort(key=lambda pair: (-pair[0], pair[1].listed_price))
-    return [pair[1] for pair in candidates[:max_offers]]
+    return _select_distinct_ranked_offers(candidates, max_offers)
 
 
 def extract_dmart_search_offers(
@@ -599,12 +711,13 @@ def extract_dmart_search_offers(
             mrp = listed_price
 
         low_card = card_text.lower()
-        if "out of stock" in low_card or "notify me" in low_card or "sold out" in low_card:
+        if looks_out_of_stock(low_card):
             continue
         in_stock = True
         pack_label, pack_grams, unit_type = _parse_pack_metadata_from_title(raw_title)
         product_url = urljoin("https://www.dmart.in", href)
         brand = raw_title.split()[0] if raw_title.split() else ""
+        image_url = _extract_best_card_image(parent, "https://www.dmart.in")
 
         note = "Loaded live via inner Chromium engine from DMart Ready"
         if store_city_hint:
@@ -640,6 +753,8 @@ def extract_dmart_search_offers(
             cod_available=True,
             product_url=product_url,
             is_direct_product_url=True,
+            image_url=image_url,
+            design_style=infer_design_style(raw_title),
             price_source_label="Live Store Page",
             source_mode="live_api",
             notes=note,
@@ -653,8 +768,7 @@ def extract_dmart_search_offers(
         rel = match_score(query.name, raw_title) + w_bonus
         candidates.append((rel, offer))
 
-    candidates.sort(key=lambda pair: (-pair[0], pair[1].listed_price))
-    return [pair[1] for pair in candidates[:max_offers]]
+    return _select_distinct_ranked_offers(candidates, max_offers)
 
 
 def extract_purplle_search_offers(
@@ -704,7 +818,7 @@ def extract_purplle_search_offers(
         seen_hrefs.add(href)
 
         low_card = card_text.lower()
-        if "out of stock" in low_card or "sold out" in low_card:
+        if looks_out_of_stock(low_card):
             continue
 
         prices = [parse_price(m.group(1)) for m in re.finditer(r"₹\s*(\d+(?:,\d+)*(?:\.\d+)?)", card_text)]
@@ -721,6 +835,7 @@ def extract_purplle_search_offers(
         ship_fee, ship_ver, ship_note = parse_delivery_fee(
             "Free delivery above ₹499", site.id, listed_price=listed_price
         )
+        image_url = _extract_best_card_image(card, "https://www.purplle.com")
         offer = DealerOffer(
             id=f"live_dom_{uuid.uuid4().hex[:10]}",
             product_key=normalize_text(query.name).replace(" ", "_"),
@@ -748,14 +863,15 @@ def extract_purplle_search_offers(
             cod_available=True,
             product_url=urljoin("https://www.purplle.com", href),
             is_direct_product_url=True,
+            image_url=image_url,
+            design_style=infer_design_style(title),
             price_source_label="Live Store Page",
             source_mode="live_api",
             notes="Loaded live via inner Chromium engine from Purplle",
         )
         candidates.append((match_score(query.name, title), offer))
 
-    candidates.sort(key=lambda pair: (-pair[0], pair[1].listed_price))
-    return [pair[1] for pair in candidates[:max_offers]]
+    return _select_distinct_ranked_offers(candidates, max_offers)
 
 
 def extract_snapdeal_search_offers(
@@ -800,7 +916,7 @@ def extract_snapdeal_search_offers(
         seen_hrefs.add(raw_href)
 
         low_card = card_text.lower()
-        if "sold out" in low_card or "out of stock" in low_card:
+        if looks_out_of_stock(low_card):
             continue
 
         vals = [parse_price(m.group(1)) for m in re.finditer(r"(?:Rs\.?|₹)\s*(\d+(?:,\d+)*(?:\.\d+)?)", card_text)]
@@ -822,6 +938,7 @@ def extract_snapdeal_search_offers(
         ship_fee, ship_ver, ship_note = parse_delivery_fee(
             "", site.id, listed_price=listed_price
         )
+        image_url = _extract_best_card_image(card, "https://www.snapdeal.com")
         offer = DealerOffer(
             id=f"live_dom_{uuid.uuid4().hex[:10]}",
             product_key=normalize_text(query.name).replace(" ", "_"),
@@ -849,6 +966,8 @@ def extract_snapdeal_search_offers(
             cod_available=True,
             product_url=urljoin("https://www.snapdeal.com", raw_href),
             is_direct_product_url=True,
+            image_url=image_url,
+            design_style=infer_design_style(title),
             price_source_label="Live Store Page",
             source_mode="live_api",
             notes="Loaded live via inner Chromium engine from Snapdeal",
@@ -858,8 +977,7 @@ def extract_snapdeal_search_offers(
         )
         candidates.append((match_score(query.name, title), offer))
 
-    candidates.sort(key=lambda pair: (-pair[0], pair[1].listed_price))
-    return [pair[1] for pair in candidates[:max_offers]]
+    return _select_distinct_ranked_offers(candidates, max_offers)
 
 
 def _extract_product_json_ld(soup: BeautifulSoup) -> dict[str, Any]:
@@ -1285,6 +1403,69 @@ def _extract_policy_and_eta(
     return result
 
 
+def _detect_dom_out_of_stock(
+    soup: BeautifulSoup,
+    host: str,
+    offers_node: dict[str, Any],
+    page_text: str,
+) -> bool:
+    """Multi-signal stock check: Schema.org availability, buy-box buttons, and store DOM text."""
+    if has_out_of_stock_jsonld_availability(offers_node.get("availability")):
+        return True
+
+    # Primary CTA buttons scoped to buy-box/main product area (avoid related carousel false OOS)
+    buybox_root = (
+        soup.select_one(
+            "#desktop_buybox, #buybox, #addToCart_feature_div, #ppd, "
+            "[data-testid='add-to-cart'], [data-testid='buy-box'], main"
+        )
+        or soup.body
+        or soup
+    )
+    has_add_cart = False
+    has_oos_cta = False
+    for btn in buybox_root.select("button, a[role='button'], input[type='submit']")[:25]:
+        b_txt = (btn.get("value") or btn.get("title") or btn.get_text(" ", strip=True) or "").strip().lower()
+        if not b_txt or len(b_txt) > 45:
+            continue
+        if any(k in b_txt for k in ("add to cart", "buy now", "add to bag", "add item")):
+            has_add_cart = True
+        if b_txt in ("notify me", "sold out", "out of stock", "currently unavailable") or (
+            any(k in b_txt for k in ("notify me", "out of stock", "sold out"))
+            and "add" not in b_txt
+        ):
+            has_oos_cta = True
+    if has_oos_cta and not has_add_cart:
+        return True
+
+    main_el = soup.find("main") or soup.body or soup
+    hero_txt = main_el.get_text(" ", strip=True)[:6500].lower()
+
+    if "amazon." in host:
+        av_el = soup.select_one("#availability, #outOfStock, #outOfStockBuyBox_feature_div")
+        if av_el and looks_out_of_stock(av_el.get_text(" ", strip=True)):
+            return True
+    elif "flipkart." in host:
+        if any(
+            m in hero_txt
+            for m in ("currently out of stock", "temporarily unavailable", "coming soon", "sold out")
+        ):
+            return True
+    elif "dmart." in host:
+        if looks_out_of_stock(hero_txt) and not has_add_cart:
+            return True
+        if "out of stock" in hero_txt[:4000] or "currently unavailable" in hero_txt[:4000]:
+            return True
+    else:
+        if any(
+            m in hero_txt[:5000]
+            for m in ("out of stock", "currently unavailable", "temporarily unavailable", "sold out")
+        ) and not has_add_cart:
+            return True
+
+    return False
+
+
 def extract_live_product_page(
     html: str,
     url: str,
@@ -1325,10 +1506,9 @@ def extract_live_product_page(
     brand = (brand_node.get("name", "") if isinstance(brand_node, dict) else str(brand_node or "")).strip()
 
     availability = str(offers_node.get("availability", "")).lower()
-    in_stock = "outofstock" not in availability
-
     host = (parsed.hostname or "").lower()
     page_text = soup.get_text(" ", strip=True)
+    in_stock = not _detect_dom_out_of_stock(soup, host, offers_node, page_text)
     deliv_extract_text = ""
     shipping_rate_val: Optional[float] = None
     ship_node = offers_node.get("shippingDetails")
@@ -1367,9 +1547,6 @@ def extract_live_product_page(
         rev_el = soup.select_one("#acrCustomerReviewText")
         if rev_el and not review_count:
             review_count = _parse_review_count_token(rev_el.get_text(strip=True))
-        av_el = soup.select_one("#availability")
-        if av_el and ("unavailable" in av_el.get_text(" ", strip=True).lower() or "out of stock" in av_el.get_text(" ", strip=True).lower()):
-            in_stock = False
         del_el = soup.select_one("#mir-layout-DELIVERY_BLOCK, #deliveryBlockMessage")
         if del_el:
             deliv_extract_text = del_el.get_text(" ", strip=True)
@@ -1417,8 +1594,6 @@ def extract_live_product_page(
             dom_m = parse_price(mrp_m.group(1))
             if dom_m:
                 mrp = dom_m
-        if "out of stock" in main_txt[:4000].lower():
-            in_stock = False
 
     elif "flipkart." in host:
         h1 = soup.select_one("h1, span.VU-ZEz, span.B_NuCI")
@@ -1455,8 +1630,6 @@ def extract_live_product_page(
             )
             if dd_m:
                 deliv_extract_text = dd_m.group(0)
-        if "sold out" in page_text[:3000].lower() or "currently out of stock" in page_text[:3000].lower():
-            in_stock = False
 
     elif "vijaysales." in host or "purplle." in host or "snapdeal." in host or "firstcry." in host:
         h1 = soup.select_one("h1")
@@ -1516,6 +1689,7 @@ def extract_live_product_page(
     bank_discount, bank_offer_text = _extract_bank_discount_and_offer(soup, host, page_text, price)
     key_specs = _extract_product_specifications(soup, host, ld, page_text, title)
     policy_eta = _extract_policy_and_eta(page_text, deliv_extract_text, host)
+    pdp_image = _extract_pdp_image(soup, ld, url.strip())
 
     return {
         "status": "ok",
@@ -1525,6 +1699,8 @@ def extract_live_product_page(
         "brand": brand or (title.split()[0] if title.split() else ""),
         "listed_price": price,
         "mrp": mrp,
+        "image_url": pdp_image,
+        "design_style": infer_design_style(f"{title} {' '.join(key_specs)}"),
         "shipping_fee": shipping_fee,
         "shipping_fee_verified": ship_verified,
         "shipping_fee_note": ship_note,
@@ -1632,6 +1808,17 @@ class ChromiumEngine:
         self._cleanup_process_sync()
 
     def _readiness_js(self, mode: str) -> str:
+        if mode == "dmart_pdp":
+            return (
+                "JSON.stringify({"
+                "rs: document.readyState,"
+                "title: (document.title || '').toLowerCase(),"
+                "ready: Boolean(document.querySelector('h1')) && ("
+                "  (document.body?.textContent || '').includes('Highlights')"
+                "  || (document.body?.textContent || '').includes('Disclaimer')"
+                ")"
+                "})"
+            )
         if mode == "dmart":
             return (
                 "JSON.stringify({"
@@ -1805,26 +1992,36 @@ class ChromiumEngine:
         query: ProductQuery,
         site: MarketplaceInfo,
         force_refresh: bool = False,
+        max_offers: int = 3,
     ) -> tuple[list[DealerOffer], list[str]]:
         """Dynamically load a store's live search page and extract real offers."""
         builder = _SEARCH_URL_TEMPLATES.get(site.id)
         if not builder:
             return [], []
 
-        pref_w = str((query.preferences or {}).get("weight") or "").strip()
+        prefs = query.preferences or {}
+        pref_w = str(prefs.get("weight") or "").strip()
         base_q = (query.resolved_intent or query.name).strip()
         if "_" in base_q or "(" in base_q:
             base_q = query.name.strip()
+        search_tokens = [base_q]
+        low_base = base_q.lower()
         # DMart Algolia search returns all pack sizes when queried cleanly by base product name
         if (
             site.id != "dmart_ready"
             and pref_w
             and pref_w.lower() != "any"
-            and pref_w.lower() not in base_q.lower()
+            and pref_w.lower() not in low_base
         ):
-            search_q = f"{base_q} {pref_w}".strip()
-        else:
-            search_q = base_q
+            search_tokens.append(pref_w)
+        # Apparel / design qualifiers help live search return matching styles & images
+        for p_key in ("color", "design", "fit"):
+            p_val = str(prefs.get(p_key) or "").strip()
+            if p_val and p_val.lower() != "any":
+                tok = p_val.split("/")[0].split()[0].strip()
+                if tok and tok.lower() not in low_base and tok.lower() not in " ".join(search_tokens).lower():
+                    search_tokens.append(tok)
+        search_q = " ".join(search_tokens).strip()
 
         wait_mode = (
             "amazon"
@@ -1850,15 +2047,15 @@ class ChromiumEngine:
             return [], []
 
         if site.id == "amazon_in":
-            offers = extract_amazon_search_offers(res.html, query, site)
+            offers = extract_amazon_search_offers(res.html, query, site, max_offers=max_offers)
         elif site.id == "flipkart":
-            offers = extract_flipkart_search_offers(res.html, query, site)
+            offers = extract_flipkart_search_offers(res.html, query, site, max_offers=max_offers)
         elif site.id == "dmart_ready":
-            offers = extract_dmart_search_offers(res.html, query, site)
+            offers = extract_dmart_search_offers(res.html, query, site, max_offers=max_offers)
         elif site.id == "purplle":
-            offers = extract_purplle_search_offers(res.html, query, site)
+            offers = extract_purplle_search_offers(res.html, query, site, max_offers=max_offers)
         elif site.id == "snapdeal":
-            offers = extract_snapdeal_search_offers(res.html, query, site)
+            offers = extract_snapdeal_search_offers(res.html, query, site, max_offers=max_offers)
         else:
             offers = []
 
@@ -1880,7 +2077,8 @@ class ChromiumEngine:
                 "message": f"{offer.site_name} enforces anti-bot protection against headless browsers. Click Open Product to verify your local PIN price in your browser.",
             }
 
-        res = await self.fetch_dom(url, wait_mode="product", force_refresh=force_refresh)
+        wait_mode = "dmart_pdp" if "dmart." in url.lower() else "product"
+        res = await self.fetch_dom(url, wait_mode=wait_mode, force_refresh=force_refresh)
         if res.status != "ok" or not res.html:
             return offer, {
                 "status": res.status,
@@ -1908,13 +2106,15 @@ class ChromiumEngine:
                 updates["shipping_fee_verified"] = new_ship_ver
                 updates["shipping_fee_note"] = str(details.get("shipping_fee_note") or "")
         new_bank = details.get("bank_discount")
-        if isinstance(new_bank, (int, float)) and new_bank > offer.bank_discount:
+        if isinstance(new_bank, (int, float)) and new_bank >= 0:
             updates["bank_discount"] = float(new_bank)
-            updates["bank_offer_text"] = str(details.get("bank_offer_text") or "")
-        elif details.get("bank_offer_text") and not offer.bank_offer_text:
-            updates["bank_offer_text"] = str(details["bank_offer_text"])
+            updates["bank_offer_text"] = str(details.get("bank_offer_text") or "") if new_bank > 0 else ""
         if isinstance(details.get("key_specs"), list) and details["key_specs"]:
             updates["key_specs"] = [str(s) for s in details["key_specs"][:10] if s]
+        if details.get("image_url") and not offer.image_url:
+            updates["image_url"] = str(details["image_url"])
+        if details.get("design_style") and not offer.design_style:
+            updates["design_style"] = str(details["design_style"])
         if isinstance(details.get("warranty_months"), int):
             updates["warranty_months"] = details["warranty_months"]
         if isinstance(details.get("return_days"), int):

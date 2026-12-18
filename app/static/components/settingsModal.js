@@ -302,12 +302,14 @@ export async function openSettingsModal(modalRoot, state, handlers) {
       const locPill = modalRoot.querySelector("#pref-loc-pill");
       const locNote = modalRoot.querySelector("#pref-loc-note");
       let locResolveTimer = null;
+      let lastResolvedQuery = (locInput.value || "").trim();
 
       const resolveDraftLocation = async (rawVal) => {
         const q = (rawVal || "").trim();
         if (!q) {
           draftLoc = { pincode: "", city: "" };
           draftLocLabel = "All India";
+          lastResolvedQuery = "";
           locPill.textContent = "All India";
           locPill.className = "pill pill-neutral";
           locNote.textContent = "Typos like \"Banglore\" or \"Mubai\" automatically match the closest Indian city.";
@@ -318,6 +320,7 @@ export async function openSettingsModal(modalRoot, state, handlers) {
           if ((locInput.value || "").trim() !== q) return;
           draftLoc = { pincode: res.pincode || "", city: res.city || "" };
           draftLocLabel = res.label || q;
+          lastResolvedQuery = q;
           locPill.textContent = draftLocLabel;
           locPill.className = `pill ${res.is_specified ? "pill-success" : "pill-neutral"}`;
           locNote.textContent = res.corrected_from
@@ -401,8 +404,9 @@ export async function openSettingsModal(modalRoot, state, handlers) {
       });
 
       modalRoot.querySelector("#btn-save-preferences").addEventListener("click", async () => {
+        clearTimeout(locResolveTimer);
         const rawTyped = locInput.value.trim();
-        if (rawTyped && !(draftLoc.pincode || draftLoc.city)) {
+        if (rawTyped && (rawTyped !== lastResolvedQuery || !(draftLoc.pincode || draftLoc.city))) {
           await resolveDraftLocation(rawTyped);
         }
         try {

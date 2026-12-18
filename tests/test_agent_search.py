@@ -45,10 +45,11 @@ async def test_search_analyze_detects_clothes_groceries_and_inline_defaults(tmp_
         tshirt = items[0]
         assert tshirt["category_group"] == "apparel_top"
         assert tshirt["needs_preferences"] is True
+        assert tshirt["supports_visual_designs"] is True
         assert tshirt["defaults"]["fabric"] == "100% Cotton"
         assert tshirt["defaults"]["color"] == "Black"
         keys = [g["key"] for g in tshirt["option_groups"]]
-        assert set(keys) >= {"size", "fit", "fabric", "color"}
+        assert set(keys) >= {"design", "size", "fit", "fabric", "color", "occasion"}
 
         rice = items[1]
         assert rice["category_group"] == "groceries_staples"
@@ -132,7 +133,9 @@ async def test_preferences_filter_sizes_rank_grocery_weights_and_llm_makes_choic
     await client.start_server()
     try:
         # Configure Gemini Free key on server side
-        await client.post("/api/settings", json={"gemini_api_key": "test_gemini_key"})
+        from app.main import DB_KEY
+
+        app[DB_KEY].set_setting("gemini_api_key", "test_gemini_key")
 
         # 1. Ambiguous slang query classified via Gemini LLM agent
         analyze = await client.post(
@@ -310,7 +313,9 @@ async def test_hinglish_queries_analyzed_and_detected_via_llm_and_rules(tmp_path
     client = TestClient(TestServer(app))
     await client.start_server()
     try:
-        await client.post("/api/settings", json={"gemini_api_key": "test_gemini_key"})
+        from app.main import DB_KEY
+
+        app[DB_KEY].set_setting("gemini_api_key", "test_gemini_key")
 
         resp = await client.post(
             "/api/search/analyze",
@@ -369,3 +374,34 @@ async def test_hinglish_queries_analyzed_and_detected_via_llm_and_rules(tmp_path
     finally:
         await client.close()
         await mock_http.aclose()
+
+
+async def test_visual_designs_endpoint_returns_apparel_options_and_tags(tmp_path: Path) -> None:
+    app = create_app(db_path=tmp_path / "designs_test.db")
+    client = TestClient(TestServer(app))
+    await client.start_server()
+    try:
+        an_resp = await client.post(
+            "/api/search/analyze",
+            json={"products": [{"name": "striped mens tshirt", "quantity": 1}]},
+        )
+        assert an_resp.status == 200
+        an_item = (await an_resp.json())["products"][0]
+        assert an_item["defaults"]["design"] == "Striped"
+        assert an_item["supports_visual_designs"] is True
+
+        vis_resp = await client.post(
+            "/api/search/visual-designs",
+            json={
+                "query": {"name": "Polo T-Shirt", "category_group": "apparel_top", "preferences": {}},
+                "selected_sites": ["myntra", "ajio", "amazon_in", "flipkart"],
+                "location": {"pincode": "560043", "city": "Bengaluru"},
+            },
+        )
+        assert vis_resp.status == 200
+        vis_data = await vis_resp.json()
+        assert isinstance(vis_data["designs"], list)
+        assert len(vis_data["designs"]) >= 1
+        assert vis_data["designs"][0]["clean_query"]
+    finally:
+        await client.close()

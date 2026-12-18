@@ -375,6 +375,24 @@ def _extract_inline_defaults(raw_query: str, category_group: str) -> dict[str, s
             if fm:
                 defaults["size"] = f"UK {fm.group(1)}"
 
+        if category_group in ("apparel_top", "apparel_bottom"):
+            if "polo" in q_low or "collar" in q_low:
+                defaults["design"] = "Polo / Collar"
+            elif "stripe" in q_low or "striped" in q_low or "dharidar" in q_low:
+                defaults["design"] = "Striped"
+            elif "check" in q_low or "checked" in q_low or "plaid" in q_low:
+                defaults["design"] = "Checked"
+            elif "print" in q_low or "printed" in q_low or "floral" in q_low or "chhapa" in q_low:
+                defaults["design"] = "Printed"
+            elif "graphic" in q_low:
+                defaults["design"] = "Graphic"
+            elif "embroider" in q_low or "chikankari" in q_low or "kadhai" in q_low:
+                defaults["design"] = "Embroidered"
+            elif "solid" in q_low or "plain" in q_low:
+                defaults["design"] = "Solid"
+            elif "kurta" in q_low or "kurti" in q_low or "ethnic" in q_low:
+                defaults["occasion"] = "Ethnic / Festive"
+
     sm = re.search(r"\b(128\s*gb|256\s*gb|512\s*gb|1\s*tb)\b", q_low)
     if sm:
         defaults["spec"] = sm.group(1).replace(" ", "").upper()
@@ -382,21 +400,38 @@ def _extract_inline_defaults(raw_query: str, category_group: str) -> dict[str, s
     return defaults
 
 
+def clean_design_search_phrase(raw_title: str, fallback: str = "") -> str:
+    """Distill a verbose marketplace apparel title into a clean cross-store search query."""
+    cleaned = re.split(r"\|\||\|", str(raw_title or ""))[0].strip()
+    cleaned = re.sub(r"\([^)]{0,45}\)", " ", cleaned)
+    cleaned = re.sub(r"\b(?:pack of \d+|set of \d+|free delivery|bestseller)\b", " ", cleaned, flags=re.I)
+    words = [w.strip(",.-") for w in cleaned.split() if len(w.strip(",.-")) >= 2]
+    trimmed = " ".join(words[:7]).strip()
+    return trimmed if len(trimmed) >= 4 else (fallback or raw_title).strip()
+
+
 def _template_for_group(group: str, query_name: str, defaults: dict[str, str]) -> dict[str, Any]:
     if group == "apparel_top":
         return {
             "category_group": "apparel_top",
             "category_label": "Clothes & Tops",
-            "page_title": f"Choose Size, Fit & Style for '{query_name}'",
+            "page_title": f"Choose Design, Size & Style for '{query_name}'",
             "agent_summary": (
-                "Select the size, fit, fabric, and color you prefer—we'll check stock in your size and pick the best seller."
+                "Pick design pattern, size, fit & color—or browse actual product images listed by stores below to pick your favorite look before comparing prices."
             ),
             "needs_preferences": True,
+            "supports_visual_designs": True,
             "option_groups": [
+                {
+                    "key": "design",
+                    "label": "Design / Pattern / Neckline",
+                    "options": ["Any", "Solid", "Printed", "Striped", "Checked", "Graphic", "Embroidered", "Polo / Collar", "Round Neck", "V-Neck"],
+                },
                 {"key": "size", "label": "Size", "options": ["Any", "XS", "S", "M", "L", "XL", "XXL"]},
                 {"key": "fit", "label": "Fit", "options": ["Any", "Regular Fit", "Slim Fit", "Oversized"]},
                 {"key": "fabric", "label": "Fabric / Material", "options": ["Any", "100% Cotton", "Dry-Fit / Blend"]},
                 {"key": "color", "label": "Color", "options": ["Any", "Black", "White", "Navy", "Blue", "Olive", "Grey"]},
+                {"key": "occasion", "label": "Style / Occasion", "options": ["Any", "Casual", "Formal", "Sports / Gym", "Ethnic / Festive"]},
             ],
             "defaults": defaults,
         }
@@ -405,12 +440,18 @@ def _template_for_group(group: str, query_name: str, defaults: dict[str, str]) -
         return {
             "category_group": "apparel_bottom",
             "category_label": "Jeans & Bottomwear",
-            "page_title": f"Choose Waist Size & Fit for '{query_name}'",
+            "page_title": f"Choose Waist Size, Wash & Style for '{query_name}'",
             "agent_summary": (
-                "Pick your waist size and fit preference so ShopEasy highlights stores with your exact size in stock."
+                "Pick waist size, wash/design & fit—or pick a style directly from store photos below before comparing prices."
             ),
             "needs_preferences": True,
+            "supports_visual_designs": True,
             "option_groups": [
+                {
+                    "key": "design",
+                    "label": "Style / Wash / Design",
+                    "options": ["Any", "Solid", "Washed Denim", "Distressed", "Checked", "Cargos"],
+                },
                 {"key": "size", "label": "Waist Size", "options": ["Any", "28", "30", "32", "34", "36"]},
                 {"key": "fit", "label": "Fit", "options": ["Any", "Slim Fit", "Regular Fit", "Relaxed Fit"]},
                 {"key": "fabric", "label": "Fabric", "options": ["Any", "Stretch Denim", "100% Cotton"]},
@@ -423,12 +464,18 @@ def _template_for_group(group: str, query_name: str, defaults: dict[str, str]) -
         return {
             "category_group": "footwear",
             "category_label": "Footwear",
-            "page_title": f"Choose UK Shoe Size & Material for '{query_name}'",
+            "page_title": f"Choose UK Shoe Size & Design for '{query_name}'",
             "agent_summary": (
-                "Pick your UK size so out-of-stock sellers are filtered out automatically before ranking."
+                "Pick your UK size and shoe style—or pick an exact design from the store gallery below before comparing."
             ),
             "needs_preferences": True,
+            "supports_visual_designs": True,
             "option_groups": [
+                {
+                    "key": "design",
+                    "label": "Design / Shoe Style",
+                    "options": ["Any", "Running / Sports", "Casual Sneakers", "Formal Lace-Up", "Slip-On / Loafer", "Solid"],
+                },
                 {"key": "size", "label": "Size (UK)", "options": ["Any", "UK 6", "UK 7", "UK 8", "UK 9", "UK 10", "UK 11"]},
                 {"key": "fabric", "label": "Upper Material", "options": ["Any", "Leather", "Breathable Mesh"]},
                 {"key": "color", "label": "Color", "options": ["Any", "White", "Black", "Blue"]},

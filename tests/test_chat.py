@@ -115,8 +115,10 @@ async def test_gemini_groq_and_ollama_free_llm_providers_and_fallback(tmp_path: 
         cid = (await cmp_resp.json())["comparison_id"]
 
         # 1. Gemini Free key
-        set_g = await client.post("/api/settings", json={"gemini_api_key": "valid_gemini_1234"})
-        assert (await set_g.json())["settings"]["has_gemini_key"] is True
+        from app.main import DB_KEY
+
+        app[DB_KEY].set_setting("gemini_api_key", "valid_gemini_1234")
+        assert (await (await client.get("/api/settings")).json())["settings"]["has_gemini_key"] is True
         g_chat = await (
             await client.post("/api/chat", json={"message": "Best deal?", "comparison_id": cid})
         ).json()
@@ -125,10 +127,8 @@ async def test_gemini_groq_and_ollama_free_llm_providers_and_fallback(tmp_path: 
         assert seen_models[-1] == "gemini-3.5-flash-lite"
 
         # 2. Gemini fails (429) + Groq key configured -> falls over to Groq Free
-        await client.post(
-            "/api/settings",
-            json={"gemini_api_key": "bad_key", "groq_api_key": "gsk_valid_9999"},
-        )
+        app[DB_KEY].set_setting("gemini_api_key", "bad_key")
+        app[DB_KEY].set_setting("groq_api_key", "gsk_valid_9999")
         q_chat = await (
             await client.post("/api/chat", json={"message": "Cheapest?", "comparison_id": cid})
         ).json()
@@ -136,7 +136,9 @@ async def test_gemini_groq_and_ollama_free_llm_providers_and_fallback(tmp_path: 
         assert "Groq says" in q_chat["reply"]
 
         # 3. Clear cloud keys -> auto-detects local Ollama when available
-        await client.post("/api/settings", json={"clear_llm_keys": True})
+        app[DB_KEY].delete_setting("gemini_api_key")
+        app[DB_KEY].delete_setting("groq_api_key")
+        app[DB_KEY].delete_setting("openrouter_api_key")
         o_chat = await (
             await client.post("/api/chat", json={"message": "Fastest?", "comparison_id": cid})
         ).json()
@@ -243,10 +245,11 @@ async def test_openrouter_free_and_serper_live_shopping(tmp_path: Path, monkeypa
     client = TestClient(TestServer(app))
     await client.start_server()
     try:
-        s_resp = await client.post(
-            "/api/settings",
-            json={"openrouter_api_key": "sk-or-test-5678", "serper_key": "serper-test-9012"},
-        )
+        from app.main import DB_KEY
+
+        app[DB_KEY].set_setting("openrouter_api_key", "sk-or-test-5678")
+        app[DB_KEY].set_setting("serper_key", "serper-test-9012")
+        s_resp = await client.get("/api/settings")
         assert s_resp.status == 200
         pub = (await s_resp.json())["settings"]
         assert pub["has_openrouter_key"] is True
@@ -391,7 +394,7 @@ async def test_openrouter_free_and_serper_live_shopping(tmp_path: Path, monkeypa
         apple_client = TestClient(TestServer(apple_app))
         await apple_client.start_server()
         try:
-            await apple_client.post("/api/settings", json={"serper_key": "serper-test-apple"})
+            apple_app[DB_KEY].set_setting("serper_key", "serper-test-apple")
             apple_resp = await apple_client.post(
                 "/api/compare",
                 json={
@@ -506,7 +509,7 @@ async def test_openrouter_free_and_serper_live_shopping(tmp_path: Path, monkeypa
         idx_client = TestClient(TestServer(idx_app))
         await idx_client.start_server()
         try:
-            await idx_client.post("/api/settings", json={"serper_key": "serper-test-idx"})
+            idx_app[DB_KEY].set_setting("serper_key", "serper-test-idx")
             idx_resp = await idx_client.post(
                 "/api/compare",
                 json={

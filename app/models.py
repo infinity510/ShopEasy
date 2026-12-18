@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Literal, Optional
 from pydantic import BaseModel, Field, field_validator
+from urllib.parse import urlparse
 
 SourceMode = Literal["demo", "live_api", "url_metadata", "manual"]
 FulfillmentTier = Literal["brand_official", "platform_assured", "verified_seller", "third_party"]
@@ -81,6 +82,8 @@ class DealerOffer(BaseModel):
     cod_available: bool = True
     product_url: str = ""
     is_direct_product_url: bool = False
+    image_url: str = ""
+    design_style: str = ""
     source_mode: SourceMode = "demo"
     price_source_label: str = ""
     notes: str = ""
@@ -324,11 +327,33 @@ class CustomOfferCreate(BaseModel):
     serviceable_zones: list[str] = Field(default_factory=lambda: ["metro", "tier2", "tier3_remote"])
     serviceable_pincodes: list[str] = Field(default_factory=list)
 
+    @field_validator("product_url")
+    @classmethod
+    def validate_product_url(cls, v: str) -> str:
+        cleaned = (v or "").strip()
+        if not cleaned:
+            return ""
+        parsed = urlparse(cleaned)
+        if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+            raise ValueError("product_url must be a valid http or https URL")
+        return cleaned
+
 
 class CustomSiteCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=60)
     domain: str = Field(..., min_length=3, max_length=120)
     color: str = "#6366f1"
+
+    @field_validator("domain")
+    @classmethod
+    def validate_domain(cls, v: str) -> str:
+        cleaned = (v or "").strip().lower()
+        if "://" in cleaned:
+            cleaned = (urlparse(cleaned).hostname or "").strip().lower()
+        cleaned = cleaned.removeprefix("www.")
+        if not cleaned or any(ch.isspace() for ch in cleaned) or "@" in cleaned or ":" in cleaned or "." not in cleaned:
+            raise ValueError("domain must be a valid hostname (e.g. store.in)")
+        return cleaned
 
 
 class SavedListCreate(BaseModel):
@@ -395,3 +420,30 @@ class VerifyLiveOfferRequest(BaseModel):
     product_index: int = Field(default=0, ge=0)
     offer_id: str = Field(..., min_length=1)
     force_refresh: bool = True
+
+
+class VisualDesignOption(BaseModel):
+    id: str
+    title: str
+    clean_query: str = ""
+    brand: str = ""
+    site_id: str
+    site_name: str
+    price: float
+    mrp: float
+    image_url: str = ""
+    product_url: str = ""
+    design_tags: list[str] = Field(default_factory=list)
+    fit_type: str = ""
+    fabric_type: str = ""
+    color: str = ""
+    rating: float = 0.0
+    reviews: int = 0
+    source_label: str = ""
+
+
+class VisualDesignSearchRequest(BaseModel):
+    query: ProductQuery
+    selected_sites: list[str] = Field(default_factory=list)
+    location: DeliveryLocation = Field(default_factory=DeliveryLocation)
+    limit: int = Field(default=60, ge=3, le=120)

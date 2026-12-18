@@ -309,6 +309,24 @@ def _evaluate_query_preferences(
             tags.append(pref_spec)
             bonus += 12.0
 
+    pref_design = str(prefs.get("design") or "").strip()
+    if pref_design and pref_design.lower() != "any":
+        design_hay = f"{offer.product_title} {offer.design_style} {' '.join(offer.key_specs)}".lower()
+        design_toks = [t.strip() for t in re.split(r"[/·,]+", pref_design.lower()) if len(t.strip()) >= 3]
+        if any(tok in design_hay for tok in design_toks):
+            tags.append(pref_design)
+            bonus += 10.0
+        elif offer.design_style:
+            bonus -= 4.0
+
+    pref_occasion = str(prefs.get("occasion") or "").strip()
+    if pref_occasion and pref_occasion.lower() != "any":
+        occ_hay = f"{offer.product_title} {' '.join(offer.key_specs)}".lower()
+        occ_toks = [t.strip() for t in re.split(r"[/·, ]+", pref_occasion.lower()) if len(t.strip()) >= 4]
+        if any(tok in occ_hay for tok in occ_toks):
+            tags.append(pref_occasion)
+            bonus += 6.0
+
     return True, "", bonus, tags
 
 

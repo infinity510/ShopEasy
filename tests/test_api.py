@@ -157,11 +157,10 @@ async def test_saved_lists_and_settings_masking(tmp_path: Path) -> None:
         assert del_resp.status == 200
 
         set_resp = await client.post("/api/settings", json={"serpapi_key": "secret_12345678"})
-        assert set_resp.status == 200
-        set_data = (await set_resp.json())["settings"]
-        assert set_data["has_serpapi_key"] is True
-        assert "secret_12345678" not in str(set_data)
-        assert set_data["serpapi_key_masked"].endswith("5678")
+        assert set_resp.status == 401
+        get_settings_resp = await client.get("/api/settings")
+        assert get_settings_resp.status == 200
+        assert "secret_12345678" not in await get_settings_resp.text()
     finally:
         await client.close()
 

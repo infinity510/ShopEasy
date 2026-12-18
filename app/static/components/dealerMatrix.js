@@ -1,4 +1,4 @@
-import { escapeHtml, formatEta, formatMoney, formatShippingShort, renderPriceSourceBadge, renderSiteMonogram } from "../utils.js";
+import { escapeHtml, formatEta, formatMoney, formatShippingShort, renderOfferThumb, renderPriceSourceBadge, renderSiteMonogram, safeHttpUrl } from "../utils.js";
 
 export function renderDealerMatrix(container, productComp, state, handlers) {
   const {
@@ -81,6 +81,15 @@ export function renderDealerMatrix(container, productComp, state, handlers) {
                 const isWinner = item.rank === 1 && !item.filtered_out;
                 const isPinned = pinnedSet.has(o.id);
                 const eta = item.location_adjusted_delivery_days ?? o.delivery_days;
+                const safeUrl = safeHttpUrl(o.product_url);
+                const sNorm = (o.site_name || "").trim().toLowerCase().replace(/[^a-z0-9]/g, "");
+                const dNorm = (o.dealer_name || "").trim().toLowerCase().replace(/[^a-z0-9]/g, "");
+                const showDealer =
+                  dNorm &&
+                  dNorm !== sNorm &&
+                  !dNorm.includes(sNorm) &&
+                  !sNorm.includes(dNorm) &&
+                  !/\.(in|com)$/.test((o.dealer_name || "").trim().toLowerCase());
 
                 return `
               <div class="deal-strip ${isWinner ? "is-winner" : ""} ${
@@ -90,23 +99,18 @@ export function renderDealerMatrix(container, productComp, state, handlers) {
                   <span class="mono small muted" style="font-weight:800;width:24px;text-align:center;">
                     ${item.filtered_out ? "—" : `#${item.rank}`}
                   </span>
+                  ${renderOfferThumb(o)}
                   ${renderSiteMonogram(o.site_id, o.site_name, sites, true)}
                   <div style="min-width:0;flex:1;">
                     <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-                      <strong style="font-size:13px;">${escapeHtml(o.site_name)}</strong>
-                      <span class="small muted">· ${escapeHtml(o.dealer_name)}</span>
-                      <span class="pill pill-neutral">${escapeHtml(o.fulfillment_badge)}</span>
+                      <strong style="font-size:13.5px;">${escapeHtml(o.site_name)}</strong>
+                      ${showDealer ? `<span class="small muted">· ${escapeHtml(o.dealer_name)}</span>` : ""}
                       ${
                         item.stock_alert && !item.filtered_out
                           ? `<span class="pill pill-warning">${escapeHtml(item.stock_alert)}</span>`
                           : ""
                       }
                       ${renderPriceSourceBadge(o, "Verified")}
-                      ${
-                        item.preference_matches && item.preference_matches.length
-                          ? `<span class="pill pill-info">${escapeHtml(item.preference_matches[0])}</span>`
-                          : ""
-                      }
                       ${
                         item.filtered_out
                           ? `<span class="pill pill-danger">${escapeHtml(item.filter_reason)}</span>`
@@ -116,31 +120,16 @@ export function renderDealerMatrix(container, productComp, state, handlers) {
                     <div class="small muted" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px;">
                       ${escapeHtml(o.product_title)}
                     </div>
-                    ${
-                      (o.key_specs && o.key_specs.length) || o.warranty_months > 0
-                        ? `<div class="small muted" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px;">
-                            ${escapeHtml(
-                              [
-                                ...(o.key_specs || []).slice(0, 2),
-                                o.warranty_months > 0 ? `${o.warranty_months}m warranty` : "",
-                                o.return_days > 0 ? `${o.return_days}d return` : "",
-                              ]
-                                .filter(Boolean)
-                                .slice(0, 3)
-                                .join(" · ")
-                            )}
-                          </div>`
-                        : ""
-                    }
                   </div>
                 </div>
 
                 <div class="deal-strip-meta">
                   <div style="text-align:right;min-width:110px;">
-                    <div class="small">
-                      <strong>${o.product_rating.toFixed(1)}★</strong>
-                      <span class="muted">(${o.product_review_count.toLocaleString()})</span>
-                    </div>
+                    ${
+                      o.product_rating > 0
+                        ? `<div class="small"><strong>${o.product_rating.toFixed(1)}★</strong></div>`
+                        : ""
+                    }
                     <div class="small" style="color:${item.is_deliverable ? "var(--success)" : "var(--danger)"};font-weight:600;">
                       ${
                         item.is_deliverable
@@ -150,28 +139,26 @@ export function renderDealerMatrix(container, productComp, state, handlers) {
                     </div>
                   </div>
 
-                  <div style="text-align:right;min-width:104px;">
+                  <div style="text-align:right;min-width:96px;">
                     <div class="mono" style="font-size:16px;font-weight:800;line-height:1.1;">
                       ${o.source_mode === "demo" ? "~" : ""}${formatMoney(item.effective_unit_cost, currency)}
                     </div>
-                    <div class="small" style="color:${o.bank_discount > 0 ? "var(--success)" : "var(--text-subtle)"};">
-                      ${
-                        item.unit_price_label
-                          ? `${escapeHtml(item.unit_price_label)}${o.bank_discount > 0 ? ` · −₹${o.bank_discount}` : ""}`
-                          : o.bank_discount > 0
-                          ? `−${formatMoney(o.bank_discount, currency)} bank`
-                          : `${item.savings_pct_vs_mrp}% off MRP`
-                      }
-                    </div>
+                    ${
+                      item.unit_price_label
+                        ? `<div class="small muted">${escapeHtml(item.unit_price_label)}</div>`
+                        : o.bank_discount > 0
+                        ? `<div class="small" style="color:var(--success);">−${formatMoney(o.bank_discount, currency)} offer</div>`
+                        : ""
+                    }
                   </div>
 
                     <div class="deal-strip-right">
                       ${
-                        o.product_url
+                        safeUrl
                           ? `<a class="btn btn-sm ${
                               o.is_direct_product_url ? "btn-primary" : "btn-secondary"
                             } btn-ext-offer" href="${escapeHtml(
-                              o.product_url
+                              safeUrl
                             )}" target="_blank" rel="noopener" title="${
                               o.is_direct_product_url
                                 ? `Open product page directly on ${escapeHtml(o.site_name)}`

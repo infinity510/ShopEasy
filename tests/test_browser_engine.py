@@ -595,3 +595,244 @@ async def test_multi_store_compare_enriches_pdp_specs_and_browser_statuses(tmp_p
         await client.close()
 
 
+async def test_out_of_stock_and_unavailability_signals_exclude_listings(tmp_path: Path) -> None:
+    discontinued_html = """
+    <html><head>
+      <script type="application/ld+json">
+        {"@type": "Product", "name": "LG Old TV",
+         "offers": {"@type": "Offer", "price": "24990", "availability": "https://schema.org/Discontinued"}}
+      </script>
+    </head><body><h1>LG Old TV</h1></body></html>
+    """
+    vs = extract_live_product_page(discontinued_html, "https://www.vijaysales.com/p/1010", SITE_MAP["vijay_sales"])
+    assert vs["status"] == "ok"
+    assert vs["in_stock"] is False
+
+    fk_notify_html = """
+    <html><body><main>
+      <h1>Minimalist 10% Niacinamide Face Serum</h1>
+      <div class="Nx9bqj">₹569</div>
+      <div>Temporarily Unavailable</div>
+      <button type="button">Notify Me</button>
+    </main></body></html>
+    """
+    fk = extract_live_product_page(fk_notify_html, "https://www.flipkart.com/minimalist-serum/p/itm99", SITE_MAP["flipkart"])
+    assert fk["status"] == "ok"
+    assert fk["in_stock"] is False
+
+    # Compare must exclude both the verified OOS Flipkart offer and stale demo estimate for Flipkart
+    pages = {
+        "https://www.flipkart.com/search?q=boAt+Airdopes+141": BrowserFetchResult(
+            url="https://www.flipkart.com/search?q=boAt+Airdopes+141",
+            status="ok",
+            html="""
+            <html><body>
+              <div data-id="AUD99">
+                <a href="/boat-airdopes-141/p/itm99" title="boAt Airdopes 141">boAt Airdopes 141</a>
+                <div class="Nx9bqj">₹1,299</div>
+              </div>
+            </body></html>
+            """,
+        ),
+        "https://www.flipkart.com/boat-airdopes-141/p/itm99": BrowserFetchResult(
+            url="https://www.flipkart.com/boat-airdopes-141/p/itm99",
+            status="ok",
+            html="""
+            <html><body><main>
+              <h1>boAt Airdopes 141</h1>
+              <div class="Nx9bqj">₹1,299</div>
+              <div>Currently out of stock</div>
+              <button type="button">Notify Me</button>
+            </main></body></html>
+            """,
+        ),
+        "https://www.amazon.in/s?k=boAt+Airdopes+141": BrowserFetchResult(
+            url="https://www.amazon.in/s?k=boAt+Airdopes+141",
+            status="ok",
+            html="""
+            <html><body>
+              <div data-component-type="s-search-result">
+                <h2>boAt</h2>
+                <h2>Airdopes 141 Earbuds</h2>
+                <a class="a-link-normal" href="/boAt-Airdopes-141/dp/B09GOOD141">View</a>
+                <span class="a-price"><span class="a-offscreen">₹1,349</span></span>
+              </div>
+            </body></html>
+            """,
+        ),
+    }
+    fake_engine = _FakeBrowserEngine(pages)
+    app = create_app(db_path=tmp_path / "oos_exclude.db", browser_engine=fake_engine)
+    client = TestClient(TestServer(app))
+    await client.start_server()
+    try:
+        resp = await client.post(
+            "/api/compare",
+            json={
+                "products": [{"name": "boAt Airdopes 141", "category_group": "electronics_audio"}],
+                "selected_sites": ["flipkart", "amazon_in"],
+                "filters": {"in_stock_only": True, "use_browser_engine": True, "include_demo": True},
+            },
+        )
+        assert resp.status == 200
+        data = await resp.json()
+        offers = data["products"][0]["offers"]
+        assert all(s["offer"]["site_id"] != "flipkart" for s in offers)
+        assert all(s["offer"]["in_stock"] is True for s in offers)
+    finally:
+        await client.close()
+
+
+async def test_visual_designs_extracts_apparel_images_skipping_store_badges(tmp_path: Path) -> None:
+    pages = {
+        "https://www.amazon.in/s?k=Men+Cotton+Polo+T+Shirt": BrowserFetchResult(
+            url="https://www.amazon.in/s?k=Men+Cotton+Polo+T+Shirt",
+            status="ok",
+            html="""
+            <html><body>
+              <div data-component-type="s-search-result">
+                <h2>Louis Philippe</h2>
+                <h2>Men Slim Fit Solid Cotton Polo T-Shirt || Blue</h2>
+                <a class="a-link-normal" href="/Louis-Philippe-Polo/dp/B09POLO1">View</a>
+                <img class="s-image" src="https://m.media-amazon.com/images/I/510YvuTPohL._AC_UL320_.jpg" />
+                <span class="a-price"><span class="a-offscreen">₹1,199</span></span>
+                <span data-a-strike="true"><span class="a-offscreen">₹1,999</span></span>
+                <span class="a-icon-alt">4.3 out of 5 stars</span>
+              </div>
+            </body></html>
+            """,
+        ),
+        "https://www.flipkart.com/search?q=Men+Cotton+Polo+T+Shirt": BrowserFetchResult(
+            url="https://www.flipkart.com/search?q=Men+Cotton+Polo+T+Shirt",
+            status="ok",
+            html="""
+            <html><body>
+              <div data-id="TSH123">
+                <img src="//static-assets-web.flixcart.com/fk-p-linchpin-web/fk-cp-zion/img/fa_9e47c1.png" />
+                <img src="https://rukminim2.flixcart.com/image/612/612/xif0q/t-shirt/a/b/c/polo.jpg" />
+                <a href="/mens-striped-cotton-polo/p/itmpolo1" title="U.S. Polo Assn. Men Striped Cotton Polo T-Shirt">U.S. Polo Assn. Men Striped Cotton Polo T-Shirt</a>
+                <div class="Nx9bqj">₹999</div>
+                <div class="yRaY8j">₹2,199</div>
+                <div class="XQDdHH">4.4</div>
+                <span class="Wphh3N">2,400 Ratings</span>
+              </div>
+            </body></html>
+            """,
+        ),
+    }
+    fake_engine = _FakeBrowserEngine(pages)
+    app = create_app(db_path=tmp_path / "visual_designs.db", browser_engine=fake_engine)
+    client = TestClient(TestServer(app))
+    await client.start_server()
+    try:
+        resp = await client.post(
+            "/api/search/visual-designs",
+            json={
+                "query": {"name": "Men Cotton Polo T Shirt", "category_group": "apparel_top"},
+                "selected_sites": ["amazon_in", "flipkart"],
+            },
+        )
+        assert resp.status == 200
+        data = await resp.json()
+        by_site = {d["site_id"]: d for d in data["designs"]}
+        assert by_site["amazon_in"]["image_url"] == "https://m.media-amazon.com/images/I/510YvuTPohL._AC_UL320_.jpg"
+        assert "||" not in by_site["amazon_in"]["clean_query"]
+        assert "Solid" in by_site["amazon_in"]["design_tags"]
+        assert by_site["flipkart"]["image_url"] == "https://rukminim2.flixcart.com/image/612/612/xif0q/t-shirt/a/b/c/polo.jpg"
+        assert "fa_" not in by_site["flipkart"]["image_url"]
+        assert "Striped" in by_site["flipkart"]["design_tags"]
+    finally:
+        await client.close()
+
+
+async def test_visual_designs_deduplicates_clones_and_interleaves_unique_styles(
+    tmp_path: Path,
+) -> None:
+    pages = {
+        "https://www.amazon.in/s?k=Women+Skirt": BrowserFetchResult(
+            url="https://www.amazon.in/s?k=Women+Skirt",
+            status="ok",
+            html="""
+            <html><body>
+              <div data-component-type="s-search-result">
+                <h2>OTABU</h2>
+                <h2>Women Pleated Black Midi Skirt</h2>
+                <a class="a-link-normal" href="/OTABU-Pleated-Skirt/dp/B09SKIRT01">View</a>
+                <img class="s-image" src="https://m.media-amazon.com/images/I/61DUPSAME1._AC_UL320_.jpg" />
+                <span class="a-price"><span class="a-offscreen">₹284</span></span>
+                <span data-a-strike="true"><span class="a-offscreen">₹799</span></span>
+                <span class="a-icon-alt">4.3 out of 5 stars</span>
+              </div>
+              <div data-component-type="s-search-result">
+                <h2>Harpa</h2>
+                <h2>Women Pleated Black Skirt Style Copy</h2>
+                <a class="a-link-normal" href="/Harpa-Clone-Skirt/dp/B09SKIRT02">View</a>
+                <img class="s-image" src="https://m.media-amazon.com/images/I/61DUPSAME1._SX679_.jpg" />
+                <span class="a-price"><span class="a-offscreen">₹399</span></span>
+                <span class="a-icon-alt">3.8 out of 5 stars</span>
+              </div>
+              <div data-component-type="s-search-result">
+                <h2>StyleStone</h2>
+                <h2>Women Floral Tiered Pink Skirt</h2>
+                <a class="a-link-normal" href="/StyleStone-Floral-Skirt/dp/B09SKIRT03">View</a>
+                <img class="s-image" src="https://m.media-amazon.com/images/I/71FLORAL99._AC_UL320_.jpg" />
+                <span class="a-price"><span class="a-offscreen">₹649</span></span>
+                <span class="a-icon-alt">4.4 out of 5 stars</span>
+              </div>
+            </body></html>
+            """,
+        ),
+        "https://www.flipkart.com/search?q=Women+Skirt": BrowserFetchResult(
+            url="https://www.flipkart.com/search?q=Women+Skirt",
+            status="ok",
+            html="""
+            <html><body>
+              <div data-id="SKT1">
+                <img src="https://rukminim2.flixcart.com/image/612/612/xif0q/skirt/a/1/black-pleat.jpg" />
+                <a href="/pleated-black-midi-skirt-women/p/itmsk1" title="Pleated Black Midi Skirt for Women">Pleated Black Midi Skirt for Women</a>
+                <div class="Nx9bqj">₹211</div>
+                <div class="XQDdHH">3.9</div>
+              </div>
+              <div data-id="SKT2">
+                <img src="https://rukminim2.flixcart.com/image/612/612/xif0q/skirt/b/2/beige-aline.jpg" />
+                <a href="/beige-a-line-skirt/p/itmsk2" title="SASSAFRAS Women A-Line Beige Skirt">SASSAFRAS Women A-Line Beige Skirt</a>
+                <div class="Nx9bqj">₹899</div>
+                <div class="XQDdHH">4.5</div>
+              </div>
+              <div data-id="SKT3">
+                <img src="https://rukminim2.flixcart.com/image/612/612/xif0q/skirt/c/3/blue-denim.jpg" />
+                <a href="/blue-denim-skirt/p/itmsk3" title="Tokyo Talkies Denim Blue Mini Skirt">Tokyo Talkies Denim Blue Mini Skirt</a>
+                <div class="Nx9bqj">₹599</div>
+                <div class="XQDdHH">4.2</div>
+              </div>
+            </body></html>
+            """,
+        ),
+    }
+    fake_engine = _FakeBrowserEngine(pages)
+    app = create_app(db_path=tmp_path / "visual_unique.db", browser_engine=fake_engine)
+    client = TestClient(TestServer(app))
+    await client.start_server()
+    try:
+        resp = await client.post(
+            "/api/search/visual-designs",
+            json={
+                "query": {"name": "Women Skirt", "category_group": "apparel_bottom"},
+                "selected_sites": ["amazon_in", "flipkart"],
+            },
+        )
+        assert resp.status == 200
+        data = await resp.json()
+        titles = [d["title"] for d in data["designs"]]
+        # Identical CDN image (_AC_UL320 vs _SX679) clone MUST be removed
+        assert not any("Style Copy" in t for t in titles)
+        # Swapped generic reordered black pleated clone MUST be removed
+        pleated_black_hits = [t for t in titles if "pleated" in t.lower() and "black" in t.lower()]
+        assert len(pleated_black_hits) == 1
+        # All distinct unique styles/cuts remain present
+        assert any("A-Line" in t for t in titles)
+        assert any("Floral" in t for t in titles)
+        assert any("Denim" in t for t in titles)
+        assert data["total_unique"] == len(data["designs"]) == 4
+    finally:
+        await client.close()

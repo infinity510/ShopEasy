@@ -123,19 +123,19 @@ export function renderFilterBar(container, state, handlers) {
             class="btn btn-secondary btn-sm"
             type="button"
             ${isComparing ? "disabled" : ""}
-            title="Reload prices dynamically from live store webpages &amp; search"
+            title="Check the latest prices across stores"
           >
             ${
               isComparing
-                ? `<span class="btn-spinner" aria-hidden="true"></span>Refreshing Live...`
-                : "↻ Refresh Live Prices"
+                ? `<span class="btn-spinner" aria-hidden="true"></span>Refreshing Prices...`
+                : "↻ Refresh Prices"
             }
           </button>
           <button
             id="btn-toggle-live-only"
             class="btn ${!filters.include_demo ? "btn-primary" : "btn-secondary"} btn-sm"
             type="button"
-            title="Show only real-time & store-indexed prices (hide static catalog estimates)"
+            title="Show only confirmed live store prices (hide estimated catalog prices)"
           >
             ${!filters.include_demo ? "✓ Live Prices Only" : "Live Prices Only"}
           </button>
@@ -298,7 +298,7 @@ export function renderFilterBar(container, state, handlers) {
               }" type="button">Live Prices Only</button>
               <button id="chip-browser-engine" class="select-pill ${
                 filters.use_browser_engine !== false ? "active" : ""
-              }" type="button" title="Load accessible store webpages dynamically inside ShopEasy's Chromium engine">Dynamic Website Engine</button>
+              }" type="button" title="Automatically check current prices directly on store websites">Auto Live Check</button>
             </div>
             <div style="margin-top:4px;">
               <input id="weight-cost-slider" class="range-input" type="range" min="0" max="100" step="5" value="${costPct}" title="Adjust Cost vs Review priority" />

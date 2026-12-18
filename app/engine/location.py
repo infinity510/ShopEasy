@@ -248,7 +248,25 @@ def resolve_location(loc: Optional[DeliveryLocation]) -> ResolvedLocation:
     matched_city_key, match_conf = fuzzy_match_city(text_candidate)
     if matched_city_key and match_conf >= 0.70:
         default_pin, cname, state, zone, region = _KNOWN_CITIES[matched_city_key]
-        pin = raw_pin[:6] if len(raw_pin) == 6 else default_pin
+        pin_conflict = False
+        if len(raw_pin) == 6:
+            for prefix, p_city, p_state, p_zone, p_region in _KNOWN_PIN_PREFIXES:
+                if raw_pin.startswith(prefix):
+                    if p_state.lower() != state.lower():
+                        pin_conflict = True
+                        # Specific 6-digit PIN disagrees with city state; trust the exact PIN region
+                        return ResolvedLocation(
+                            raw_input=combined,
+                            pincode=raw_pin,
+                            city=p_city,
+                            state=p_state,
+                            zone=p_zone,
+                            region=p_region,
+                            label=_format_location_label(p_city, raw_pin),
+                            is_specified=True,
+                        )
+                    break
+        pin = raw_pin[:6] if (len(raw_pin) == 6 and not pin_conflict) else default_pin
         return ResolvedLocation(
             raw_input=combined,
             pincode=pin,

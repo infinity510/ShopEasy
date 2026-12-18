@@ -6,15 +6,18 @@ import asyncio
 import csv
 import io
 import json
+import re
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Optional
+from urllib.parse import parse_qs, urlparse
 
 import httpx
 
 from app.agent_search import (
     _fallback_ai_decision,
     classify_product_category,
+    clean_design_search_phrase,
     extract_inline_budget,
     generate_product_ai_decision,
     resolve_query_typo_with_llm_agent,
@@ -32,7 +35,7 @@ from app.connectors.demo_catalog import (
     catalog_match_confidence,
 )
 from app.connectors.manual_store import ManualOfferProvider
-from app.connectors.serpapi_shopping import SerpApiShoppingProvider
+from app.connectors.serpapi_shopping import SerpApiShoppingProvider, infer_design_tags
 from app.connectors.serper_shopping import SerperShoppingProvider
 from app.db import Database
 from app.engine.location import (
@@ -55,6 +58,8 @@ from app.models import (
     ProductComparison,
     ScoringWeights,
     VerifyLiveOfferRequest,
+    VisualDesignOption,
+    VisualDesignSearchRequest,
 )
 
 
@@ -142,6 +147,155 @@ def _build_browser_store_statuses(
             )
         )
     return statuses
+
+
+_DESIGN_STOPWORDS = frozenset({
+    "women", "womens", "woman", "men", "mens", "man", "girl", "girls", "boy", "boys",
+    "kids", "for", "with", "and", "the", "in", "on", "of", "by", "to", "a", "an",
+    "new", "latest", "stylish", "fashion", "trending", "comfortable", "soft", "premium",
+    "combo", "pack", "set", "piece", "pieces", "free", "size", "sizes", "pocket", "pockets",
+    "delivery", "bestseller", "wear", "1", "2", "only",
+})
+
+
+def _canonical_image_key(image_url: str) -> str:
+    """Normalize store/CDN image URLs so identical product photos across sellers deduplicate cleanly."""
+    raw = (image_url or "").strip()
+    if not raw:
+        return ""
+    try:
+        parsed = urlparse(raw)
+        host = parsed.netloc.lower()
+        path = parsed.path.lower()
+        if "gstatic.com" in host:
+            qs = parse_qs(parsed.query)
+            tbn = (qs.get("q") or [""])[0]
+            return f"gstatic:{tbn}" if tbn else f"{host}{path}"
+        if "media-amazon.com" in host:
+            stem = re.sub(r"\._[^/.]+(?=\.[a-z0-9]+$)", "", path.rsplit("/", 1)[-1])
+            return f"amazon-img:{stem}"
+        if "flixcart.com" in host:
+            norm_p = re.sub(r"^/image/\d+/\d+/", "/", path)
+            return f"fk-img:{norm_p}"
+        norm_p = re.sub(r"/(?:w|h|c|q|dpr)_\d+(?:,(?:w|h|c|q|dpr)_\d+)*/", "/", path)
+        return f"{host}{norm_p}"
+    except Exception:
+        return raw.split("?", 1)[0].lower()
+
+
+def _design_similarity_tokens(title: str, base_query: str) -> set[str]:
+    """Return meaningful design/brand/color tokens excluding stopwords and base category words."""
+    base_tokens = set(normalize_text(base_query).split())
+    title_tokens = set(normalize_text(title).split())
+    return {t for t in title_tokens if len(t) >= 2 and t not in _DESIGN_STOPWORDS and t not in base_tokens}
+
+
+def _style_expansion_queries(base_name: str, query_group: str) -> list[str]:
+    """Generate complementary style search phrases to pull all diverse silhouettes/patterns across stores."""
+    clean_base = re.sub(r"\s+", " ", (base_name or "").strip())
+    if not clean_base:
+        return []
+    low = clean_base.lower()
+    if query_group == "apparel_bottom":
+        if "skirt" in low:
+            return [
+                f"{clean_base} pleated floral printed denim",
+                f"{clean_base} a-line wrap tiered ethnic",
+            ]
+        return [
+            f"{clean_base} slim regular cargo relaxed",
+            f"{clean_base} washed distressed black blue",
+        ]
+    if query_group == "apparel_top":
+        if any(k in low for k in ("kurta", "kurti", "saree", "lehenga", "suit", "ethnic", "dress", "gown")):
+            return [
+                f"{clean_base} floral embroidered printed cotton",
+                f"{clean_base} anarkali ethnic festive silk",
+            ]
+        return [
+            f"{clean_base} striped checked printed floral",
+            f"{clean_base} oversized graphic polo embroidered",
+        ]
+    if query_group == "footwear":
+        return [
+            f"{clean_base} sneakers running casual",
+            f"{clean_base} loafers formal slip-on",
+        ]
+    return []
+
+
+def _extract_color_label(title: str, color_options: list[str] | None = None) -> str:
+    low_t = f" {(title or '').lower()} "
+    for col in (
+        "black", "white", "navy", "blue", "olive", "grey", "beige", "maroon",
+        "green", "red", "pink", "yellow", "purple", "lavender", "brown",
+        "tan", "peach", "teal", "burgundy", "cream", "multicolor",
+    ):
+        if f" {col} " in low_t:
+            return col.title()
+    if color_options:
+        return str(color_options[0]).strip().title()
+    return ""
+
+
+def _diversify_unique_designs(
+    candidates: list[VisualDesignOption],
+    limit: int,
+) -> list[VisualDesignOption]:
+    """Order unique designs round-robin across distinct styles, stores, brands, and colors."""
+    if len(candidates) <= 2:
+        return candidates[:limit]
+
+    buckets: dict[str, list[VisualDesignOption]] = {}
+    for item in candidates:
+        primary_tag = item.design_tags[0] if item.design_tags else "Classic"
+        buckets.setdefault(primary_tag, []).append(item)
+
+    result: list[VisualDesignOption] = []
+    used_ids: set[str] = set()
+    bucket_keys = list(buckets.keys())
+    recent_sites: list[str] = []
+    seen_brands_round: set[str] = set()
+
+    while len(result) < limit:
+        added_this_round = False
+        seen_brands_round.clear()
+        for key in bucket_keys:
+            queue = buckets[key]
+            chosen_idx = -1
+            # Prefer an unused item from a store not seen in the last 2 picks & distinct brand
+            for idx, cand in enumerate(queue):
+                if cand.id in used_ids:
+                    continue
+                b_low = (cand.brand or "").strip().lower()
+                if cand.site_id not in recent_sites[-2:] and (not b_low or b_low not in seen_brands_round):
+                    chosen_idx = idx
+                    break
+            if chosen_idx < 0:
+                for idx, cand in enumerate(queue):
+                    if cand.id in used_ids:
+                        continue
+                    if cand.site_id not in recent_sites[-1:]:
+                        chosen_idx = idx
+                        break
+            if chosen_idx < 0:
+                for idx, cand in enumerate(queue):
+                    if cand.id not in used_ids:
+                        chosen_idx = idx
+                        break
+            if chosen_idx >= 0:
+                picked = queue[chosen_idx]
+                used_ids.add(picked.id)
+                result.append(picked)
+                recent_sites.append(picked.site_id)
+                if picked.brand:
+                    seen_brands_round.add(picked.brand.strip().lower())
+                added_this_round = True
+                if len(result) >= limit:
+                    break
+        if not added_this_round:
+            break
+    return result
 
 
 class ComparisonService:
@@ -496,14 +650,27 @@ class ComparisonService:
                         *(browser_eng.verify_offer(o, site_map.get(o.site_id)) for o in to_verify)
                     )
                     verified_by_id: dict[str, DealerOffer] = {}
+                    verified_oos_sites: set[str] = set()
                     for orig_o, (new_o, meta) in zip(to_verify, verified_pairs):
                         if meta.get("status") == "ok":
                             sources_used.add("browser_engine")
                             verified_by_id[orig_o.id] = new_o
+                            if not new_o.in_stock:
+                                verified_oos_sites.add(orig_o.site_id)
                         elif meta.get("status") == "blocked":
                             blocked_browser_sites.add(orig_o.site_id)
                     if verified_by_id:
                         merged_offers = [verified_by_id.get(o.id, o) for o in merged_offers]
+                    if req.filters.in_stock_only and verified_oos_sites:
+                        in_stock_live_sites = {
+                            o.site_id for o in merged_offers if o.source_mode == "live_api" and o.in_stock
+                        }
+                        drop_oos_fallback = verified_oos_sites - in_stock_live_sites
+                        if drop_oos_fallback:
+                            merged_offers = [
+                                o for o in merged_offers
+                                if not (o.site_id in drop_oos_fallback and o.source_mode == "demo")
+                            ]
 
             # Freshness hierarchy per store:
             # Live Store Page (dynamic DOM) > Google Shopping / Store Index > Static Catalog Estimates
@@ -845,6 +1012,259 @@ class ComparisonService:
             "comparison": updated_resp.model_dump(),
         }
 
+    async def find_visual_designs(
+        self,
+        req: VisualDesignSearchRequest,
+        user_id: str = "guest",
+    ) -> dict[str, Any]:
+        """Fetch live visual product cards & images across stores so shoppers can pick a unique design first."""
+        site_map = self.db.get_site_map(user_id=user_id)
+        resolved_loc = resolve_location(req.location)
+        query_group = (
+            (req.query.category_group or "").strip()
+            or classify_product_category(req.query.name)["category_group"]
+        )
+        valid_sites = [s for s in req.selected_sites if s in site_map]
+        if not valid_sites:
+            valid_sites = [
+                sid
+                for sid, s_obj in site_map.items()
+                if evaluate_site_serviceability(sid, resolved_loc)[0]
+                and evaluate_site_category_compatibility(
+                    s_obj.supported_categories, [query_group], is_custom=s_obj.is_custom
+                )[0]
+            ]
+
+        prefs = req.query.preferences or {}
+        search_tokens = [req.query.name.strip()]
+        low_base = req.query.name.strip().lower()
+        for k in ("color", "design", "fit", "fabric", "occasion"):
+            v = str(prefs.get(k) or "").strip()
+            if v and v.lower() != "any":
+                tok = v.split("/")[0].split()[0].strip()
+                if tok and tok.lower() not in low_base and tok.lower() not in " ".join(search_tokens).lower():
+                    search_tokens.append(tok)
+        visual_phrase = " ".join(search_tokens).strip()
+        effective_query = req.query.model_copy(update={"category_group": query_group})
+
+        pref_design = str(prefs.get("design") or "").strip().lower()
+        pref_color = str(prefs.get("color") or "").strip().lower()
+
+        browser_eng = self.browser_engine or get_browser_engine()
+        browser_coros = []
+        stores_checked: set[str] = set()
+        if browser_eng.available:
+            for sid in ("amazon_in", "flipkart", "snapdeal", "purplle"):
+                s_obj = site_map.get(sid)
+                if not s_obj:
+                    continue
+                if sid in valid_sites or evaluate_site_category_compatibility(
+                    s_obj.supported_categories, [query_group], is_custom=s_obj.is_custom
+                )[0]:
+                    stores_checked.add(s_obj.name)
+                    browser_coros.append(
+                        browser_eng.search_store(
+                            effective_query,
+                            s_obj,
+                            max_offers=16,
+                        )
+                    )
+
+        serper_key = self.db.get_serper_key()
+        serpapi_key = self.db.get_serpapi_key()
+        serper_provider = (
+            SerperShoppingProvider(serper_key, http_client=self.shopping_http_client)
+            if serper_key
+            else None
+        )
+        serpapi_provider = SerpApiShoppingProvider(serpapi_key) if serpapi_key else None
+
+        api_tasks = []
+        all_compatible_sites = [
+            sid
+            for sid, s_obj in site_map.items()
+            if evaluate_site_category_compatibility(
+                s_obj.supported_categories, [query_group], is_custom=s_obj.is_custom
+            )[0]
+        ]
+        if serper_provider:
+            for sid in all_compatible_sites:
+                if sid in site_map:
+                    stores_checked.add(site_map[sid].name)
+            api_tasks.append(
+                serper_provider.search(
+                    effective_query,
+                    all_compatible_sites,
+                    site_map,
+                    search_phrase=visual_phrase,
+                    num=40,
+                )
+            )
+            # When the shopper has not pinned a single style/color yet, broaden across complementary style queries
+            if (not pref_design or pref_design == "any") and (not pref_color or pref_color == "any"):
+                for extra_phrase in _style_expansion_queries(req.query.name, query_group):
+                    api_tasks.append(
+                        serper_provider.search(
+                            effective_query,
+                            all_compatible_sites,
+                            site_map,
+                            search_phrase=extra_phrase,
+                            num=30,
+                        )
+                    )
+        elif serpapi_provider:
+            for sid in all_compatible_sites:
+                if sid in site_map:
+                    stores_checked.add(site_map[sid].name)
+            api_tasks.append(
+                serpapi_provider.search(
+                    effective_query.model_copy(update={"name": visual_phrase}),
+                    all_compatible_sites,
+                    site_map,
+                )
+            )
+
+        browser_outs, api_outs = await asyncio.gather(
+            asyncio.gather(*browser_coros) if browser_coros else asyncio.sleep(0, result=[]),
+            asyncio.gather(*api_tasks) if api_tasks else asyncio.sleep(0, result=[]),
+        )
+
+        collected: list[DealerOffer] = []
+        for b_offers, _ in browser_outs:
+            for bo in b_offers:
+                stores_checked.add(bo.site_name)
+                if bo.in_stock and (bo.stock_count is None or bo.stock_count > 0):
+                    collected.append(bo)
+
+        for res in api_outs:
+            for ao in res.offers:
+                stores_checked.add(ao.site_name)
+                if ao.in_stock and (ao.stock_count is None or ao.stock_count > 0):
+                    collected.append(ao)
+
+        if not collected:
+            demo_res = await self.demo_provider.search(effective_query, all_compatible_sites, site_map)
+            for do in demo_res.offers:
+                if do.in_stock and (do.stock_count is None or do.stock_count > 0):
+                    collected.append(do)
+
+        # Rank items with real store images and higher trust/ratings first before strict unique filtering
+        def _rank_design(o: DealerOffer) -> tuple[int, int, float, float]:
+            has_img = 1 if o.image_url else 0
+            in_sel = 1 if o.site_id in valid_sites else 0
+            return (
+                -has_img,
+                -in_sel,
+                -float(o.product_rating or 0.0),
+                -match_score(visual_phrase, o.product_title),
+            )
+
+        collected.sort(key=_rank_design)
+        unique_candidates: list[VisualDesignOption] = []
+        seen_title_keys: set[str] = set()
+        seen_image_keys: set[str] = set()
+        seen_token_sets: list[tuple[str, set[str]]] = []
+
+        for o in collected:
+            clean_q = clean_design_search_phrase(o.product_title, req.query.name)
+            norm_full = normalize_text(o.product_title)
+            norm_clean = normalize_text(clean_q)
+            if not norm_full or norm_full in seen_title_keys or (norm_clean and norm_clean in seen_title_keys):
+                continue
+
+            img_key = _canonical_image_key(o.image_url)
+            if img_key and img_key in seen_image_keys:
+                continue
+
+            toks = _design_similarity_tokens(o.product_title, req.query.name)
+            is_near_dup = False
+            if len(toks) >= 2:
+                for prev_site, prev_toks in seen_token_sets:
+                    if not prev_toks:
+                        continue
+                    inter = len(toks & prev_toks)
+                    union = len(toks | prev_toks)
+                    jacc = inter / max(1, union)
+                    if jacc >= 0.72:
+                        is_near_dup = True
+                        break
+                    if o.site_id == prev_site and inter >= max(2, min(len(toks), len(prev_toks))) and abs(len(toks) - len(prev_toks)) <= 1:
+                        is_near_dup = True
+                        break
+            if is_near_dup:
+                continue
+
+            tags = infer_design_tags(o.product_title)
+            if o.fit_type and o.fit_type not in tags:
+                tags.append(o.fit_type)
+            if o.fabric_type and o.fabric_type not in tags:
+                tags.append(o.fabric_type)
+            low_t = f" {o.product_title.lower()} "
+            color_hit = _extract_color_label(o.product_title, o.color_options)
+
+            # If user explicitly picked a design/color pill, prioritize matching cards unless too few remain
+            if pref_design and pref_design != "any":
+                tok = pref_design.split("/")[0].split()[0].strip()
+                if tok and tok not in low_t and tags and not any(tok in tg.lower() for tg in tags):
+                    if len(collected) >= 8:
+                        continue
+            if pref_color and pref_color != "any":
+                if pref_color not in low_t and (not o.color_options or not any(pref_color == c.lower() for c in o.color_options)):
+                    if len(collected) >= 8:
+                        continue
+
+            seen_title_keys.add(norm_full)
+            if norm_clean:
+                seen_title_keys.add(norm_clean)
+            if img_key:
+                seen_image_keys.add(img_key)
+            if toks:
+                seen_token_sets.append((o.site_id, toks))
+
+            unique_candidates.append(
+                VisualDesignOption(
+                    id=o.id,
+                    title=o.product_title,
+                    clean_query=clean_q,
+                    brand=o.brand,
+                    site_id=o.site_id,
+                    site_name=o.site_name,
+                    price=o.listed_price,
+                    mrp=o.mrp,
+                    image_url=o.image_url,
+                    product_url=o.product_url,
+                    design_tags=tags[:4],
+                    fit_type=o.fit_type,
+                    fabric_type=o.fabric_type,
+                    color=color_hit,
+                    rating=o.product_rating,
+                    reviews=o.product_review_count,
+                    source_label=o.price_source_label or ("Live Store" if o.source_mode == "live_api" else "Catalog"),
+                )
+            )
+
+        designs = _diversify_unique_designs(unique_candidates, req.limit)
+
+        return {
+            "query": visual_phrase,
+            "resolved_location_label": resolved_loc.label,
+            "stores_checked": sorted(stores_checked),
+            "total_unique": len(unique_candidates),
+            "designs": [d.model_dump() for d in designs],
+        }
+
+
+def _csv_safe_cell(val: Any) -> Any:
+    """Neutralize spreadsheet formula prefixes (=, +, -, @, tab, CR) on exported CSV cells."""
+    if not isinstance(val, str):
+        return val
+    stripped = val.lstrip(" \t\r\n")
+    if stripped and stripped[0] in ("=", "+", "-", "@"):
+        return f"'{val}"
+    if val and val[0] in ("\t", "\r"):
+        return f"'{val}"
+    return val
+
 
 def comparison_to_csv(response: ComparisonResponse) -> str:
     """Serialize all scored dealer offers across products to a clean CSV report."""
@@ -890,40 +1310,39 @@ def comparison_to_csv(response: ComparisonResponse) -> str:
     for prod in response.products:
         for item in prod.offers:
             o = item.offer
-            writer.writerow(
-                [
-                    prod.query.name,
-                    o.brand,
-                    prod.query.quantity,
-                    item.rank if not item.filtered_out else "-",
-                    " | ".join(item.badges),
-                    o.site_name,
-                    o.dealer_name,
-                    o.fulfillment_badge,
-                    o.listed_price,
-                    o.shipping_fee,
-                    o.bank_discount,
-                    item.effective_unit_cost,
-                    item.effective_total_cost,
-                    o.mrp,
-                    item.savings_vs_mrp,
-                    o.product_rating,
-                    o.product_review_count,
-                    o.dealer_rating,
-                    o.dealer_review_count,
-                    item.location_adjusted_delivery_days or o.delivery_days,
-                    "Yes" if item.is_deliverable else "No",
-                    item.delivery_status_label,
-                    o.return_days,
-                    o.warranty_months,
-                    "Yes" if o.in_stock else "No",
-                    item.cost_score,
-                    item.review_trust_score,
-                    item.total_score,
-                    o.source_mode,
-                    "Yes" if item.filtered_out else "No",
-                    item.filter_reason,
-                    o.product_url,
-                ]
-            )
+            row = [
+                prod.query.name,
+                o.brand,
+                prod.query.quantity,
+                item.rank if not item.filtered_out else "-",
+                " | ".join(item.badges),
+                o.site_name,
+                o.dealer_name,
+                o.fulfillment_badge,
+                o.listed_price,
+                o.shipping_fee,
+                o.bank_discount,
+                item.effective_unit_cost,
+                item.effective_total_cost,
+                o.mrp,
+                item.savings_vs_mrp,
+                o.product_rating,
+                o.product_review_count,
+                o.dealer_rating,
+                o.dealer_review_count,
+                item.location_adjusted_delivery_days or o.delivery_days,
+                "Yes" if item.is_deliverable else "No",
+                item.delivery_status_label,
+                o.return_days,
+                o.warranty_months,
+                "Yes" if o.in_stock else "No",
+                item.cost_score,
+                item.review_trust_score,
+                item.total_score,
+                o.source_mode,
+                "Yes" if item.filtered_out else "No",
+                item.filter_reason,
+                o.product_url,
+            ]
+            writer.writerow([_csv_safe_cell(cell) for cell in row])
     return output.getvalue()

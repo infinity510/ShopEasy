@@ -33,11 +33,22 @@ async def test_index_and_all_static_modules_served(tmp_path: Path) -> None:
         assert css_resp.status == 200
         assert "no-store" in css_resp.headers.get("Cache-Control", "")
         assert "text/css" in css_resp.headers.get("Content-Type", "")
-        assert "/static/assets/hero-bg.jpg" in await css_resp.text()
+        css_text = await css_resp.text()
+        assert "/static/assets/hero-bg.jpg" in css_text
+        assert "/static/assets/hero-bg-dark.jpg" in css_text
 
-        hero_img_resp = await client.get("/static/assets/hero-bg.jpg")
-        assert hero_img_resp.status == 200
-        assert "image/jpeg" in hero_img_resp.headers.get("Content-Type", "")
+        for asset_name in (
+            "hero-bg.jpg",
+            "hero-bg-dark.jpg",
+            "hero-showcase.jpg",
+            "cat-groceries.jpg",
+            "cat-fashion.jpg",
+            "cat-electronics.jpg",
+            "cat-beauty.jpg",
+        ):
+            asset_resp = await client.get(f"/static/assets/{asset_name}")
+            assert asset_resp.status == 200, f"Missing static asset {asset_name}"
+            assert "image/jpeg" in asset_resp.headers.get("Content-Type", "")
 
         js_resp = await client.get("/static/app.js")
         assert js_resp.status == 200
@@ -75,6 +86,9 @@ async def test_index_and_all_static_modules_served(tmp_path: Path) -> None:
         assert "limited_stock_label" in pq_text
         assert "Quick Bundles" not in pq_text
         assert "search-stage-card" in pq_text
+        assert "hero-banner-card" in pq_text
+        assert "category-showcase-grid" in pq_text
+        assert "/static/assets/hero-showcase.jpg" in pq_text
         assert "PIN Code or City" in pq_text
         assert "quick-example-chip" not in pq_text
         assert "Popular searches" not in pq_text
@@ -173,23 +187,37 @@ async def test_index_and_all_static_modules_served(tmp_path: Path) -> None:
         assert "btn-switch-intent" in ws_text
         assert "btn-show-all-weights" in ws_text
         assert "btn-show-all-weights" in app_js
-        assert "ShopEasy AI Choice" in ws_text
+        assert "ShopEasy AI Choice" not in ws_text
+        assert "blocked automated lookup" in ws_text
         assert "~Est." in utils_text
         assert "Live Page" in utils_text
         assert "renderSpecsGrid" in utils_text
+        assert "renderOfferThumb" in utils_text
         assert "formatShippingShort" in utils_text
-        assert "Virtual Browser" in ws_text
-        assert "Product Specifications" in dd_text
+        assert "Browse All Unique Designs" in co_text
+        assert "design-gallery-scroll" in co_text
+        assert "design-filter-bar" in co_text
+        assert ".design-gallery-scroll" in css_text
+        assert "Virtual Browser" not in ws_text
+        assert "browser-scan-bar" not in ws_text
+        assert "Chromium" not in dd_text
+        assert "DOM" not in utils_text
+        assert "Product Details" in dd_text
         assert "renderSearchLoadingBanner" in utils_text
         assert "ai-loop-orb" in utils_text
         assert "renderPriceSourceBadge" in ws_text
         assert "renderPriceSourceBadge" in dm_text
+        assert "safeHttpUrl" in utils_text
+        assert "safeHttpUrl" in dm_text
+        assert "safeHttpUrl" in dd_text
         assert "Direct Store Search Links Ready" in ws_text
         assert "directLinks.length > 0" in dm_text
         assert "chk-detail-waive-fee" in dd_text
         assert "btn-verify-live-offer" in dd_text
         assert "/api/offers/verify-live" in app_js
         fb_text = await (await client.get("/static/components/filterBar.js")).text()
+        assert "Chromium" not in fb_text
+        assert "Dynamic Website Engine" not in fb_text
         assert "btn-toggle-live-only" in fb_text
         assert "btn-refresh-live-prices" in fb_text
         assert "chip-browser-engine" in fb_text

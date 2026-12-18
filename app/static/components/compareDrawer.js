@@ -121,7 +121,7 @@ export function renderSideCompareModal(modalRoot, pinnedOffers, currency, onClos
               .slice(0, 5)
               .map((sp) => `<li class="small">${escapeHtml(sp)}</li>`)
               .join("")}</ul>`
-          : `<span class="small muted">Verify Live Price for full specs</span>`,
+          : `<span class="small muted">Check Latest Price for full details</span>`,
     },
     {
       label: "Overall Composite Score",

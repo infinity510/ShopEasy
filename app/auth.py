@@ -16,6 +16,9 @@ from app.db import Database
 from app.models import UserProfile
 
 SESSION_COOKIE_NAME = "shopeasy_session"
+GUEST_COOKIE_NAME = "shopeasy_guest"
+_REQ_GUEST_ID_KEY = web.RequestKey("shopeasy_guest_id", str)
+_REQ_NEW_GUEST_COOKIE_KEY = web.RequestKey("shopeasy_new_guest_cookie", str)
 _GOOGLE_AUTH_ENDPOINT = "https://accounts.google.com/o/oauth2/v2/auth"
 _GOOGLE_TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token"
 _GOOGLE_TOKENINFO_ENDPOINT = "https://oauth2.googleapis.com/tokeninfo"
@@ -160,8 +163,20 @@ async def exchange_code_for_google_user(
             await client.aclose()
 
 
-def get_current_user(request: web.Request, db: Database) -> UserProfile:
-    """Resolve authenticated Google user from signed HttpOnly cookie, or return guest profile."""
+def get_guest_visitor_id(request: web.Request, db: Database) -> Optional[str]:
+    """Return verified anonymous visitor ID from signed guest cookie, or None."""
+    guest_cookie = request.cookies.get(GUEST_COOKIE_NAME, "")
+    if not guest_cookie:
+        return None
+    secret = get_or_create_hmac_secret(db)
+    raw_guest = verify_session_cookie(guest_cookie, secret)
+    if raw_guest and raw_guest.startswith("guest:") and len(raw_guest) >= 12:
+        return raw_guest
+    return None
+
+
+def resolve_visitor_user(request: web.Request, db: Database) -> tuple[UserProfile, Optional[str]]:
+    """Resolve authenticated user or per-browser isolated guest user; returns (UserProfile, new_signed_guest_cookie)."""
     cookie_val = request.cookies.get(SESSION_COOKIE_NAME, "")
     if cookie_val:
         secret = get_or_create_hmac_secret(db)
@@ -169,5 +184,31 @@ def get_current_user(request: web.Request, db: Database) -> UserProfile:
         if raw_token:
             user = db.get_session_user(raw_token)
             if user is not None:
-                return user
-    return UserProfile(id="guest", email="", name="Guest", picture_url="", is_authenticated=False)
+                return user, None
+
+    cached_guest = request.get(_REQ_GUEST_ID_KEY)
+    if isinstance(cached_guest, str) and cached_guest.startswith("guest:"):
+        return UserProfile(id=cached_guest, email="", name="Guest", picture_url="", is_authenticated=False), None
+
+    existing_guest = get_guest_visitor_id(request, db)
+    if existing_guest:
+        request[_REQ_GUEST_ID_KEY] = existing_guest
+        return UserProfile(id=existing_guest, email="", name="Guest", picture_url="", is_authenticated=False), None
+
+    new_guest = f"guest:{secrets.token_urlsafe(16)}"
+    request[_REQ_GUEST_ID_KEY] = new_guest
+    secret = get_or_create_hmac_secret(db)
+    signed_guest = sign_session_cookie(new_guest, secret)
+    return UserProfile(id=new_guest, email="", name="Guest", picture_url="", is_authenticated=False), signed_guest
+
+
+def get_current_user(request: web.Request, db: Database) -> UserProfile:
+    """Resolve authenticated Google user or isolated guest visitor profile."""
+    user, signed_guest = resolve_visitor_user(request, db)
+    if signed_guest:
+        request[_REQ_NEW_GUEST_COOKIE_KEY] = signed_guest
+    return user
+
+
+def consume_new_guest_cookie(request: web.Request) -> Optional[str]:
+    return request.pop(_REQ_NEW_GUEST_COOKIE_KEY, None)

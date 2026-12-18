@@ -245,12 +245,14 @@ class Database:
             return None
         return row["redirect_uri"]
 
-    def count_guest_items(self) -> dict[str, int]:
+    def count_guest_items(self, guest_user_id: str = "guest") -> dict[str, int]:
+        if not guest_user_id or not guest_user_id.startswith("guest"):
+            return {"saved_lists": 0, "custom_offers": 0, "custom_sites": 0, "history": 0, "total": 0}
         with self.connect() as conn:
-            lists_c = conn.execute("SELECT COUNT(*) FROM saved_lists WHERE user_id = 'guest'").fetchone()[0]
-            offers_c = conn.execute("SELECT COUNT(*) FROM custom_offers WHERE user_id = 'guest'").fetchone()[0]
-            sites_c = conn.execute("SELECT COUNT(*) FROM custom_sites WHERE user_id = 'guest'").fetchone()[0]
-            hist_c = conn.execute("SELECT COUNT(*) FROM comparison_history WHERE user_id = 'guest'").fetchone()[0]
+            lists_c = conn.execute("SELECT COUNT(*) FROM saved_lists WHERE user_id = ?", (guest_user_id,)).fetchone()[0]
+            offers_c = conn.execute("SELECT COUNT(*) FROM custom_offers WHERE user_id = ?", (guest_user_id,)).fetchone()[0]
+            sites_c = conn.execute("SELECT COUNT(*) FROM custom_sites WHERE user_id = ?", (guest_user_id,)).fetchone()[0]
+            hist_c = conn.execute("SELECT COUNT(*) FROM comparison_history WHERE user_id = ?", (guest_user_id,)).fetchone()[0]
         return {
             "saved_lists": int(lists_c),
             "custom_offers": int(offers_c),
@@ -259,18 +261,19 @@ class Database:
             "total": int(lists_c + offers_c + sites_c + hist_c),
         }
 
-    def migrate_guest_data_to_user(self, user_id: str) -> dict[str, int]:
-        if not user_id or user_id == "guest":
+    def migrate_guest_data_to_user(self, user_id: str, guest_user_id: str = "guest") -> dict[str, int]:
+        if not user_id or user_id.startswith("guest") or not guest_user_id or not guest_user_id.startswith("guest"):
             return {"migrated": 0}
-        counts = self.count_guest_items()
+        counts = self.count_guest_items(guest_user_id)
         with self.connect() as conn:
-            conn.execute("UPDATE saved_lists SET user_id = ? WHERE user_id = 'guest'", (user_id,))
-            conn.execute("UPDATE custom_offers SET user_id = ? WHERE user_id = 'guest'", (user_id,))
-            conn.execute("UPDATE custom_sites SET user_id = ? WHERE user_id = 'guest'", (user_id,))
-            conn.execute("UPDATE comparison_history SET user_id = ? WHERE user_id = 'guest'", (user_id,))
-            # Move guest location preference if user doesn't have one yet
+            conn.execute("UPDATE saved_lists SET user_id = ? WHERE user_id = ?", (user_id, guest_user_id))
+            conn.execute("UPDATE custom_offers SET user_id = ? WHERE user_id = ?", (user_id, guest_user_id))
+            conn.execute("UPDATE custom_sites SET user_id = ? WHERE user_id = ?", (user_id, guest_user_id))
+            conn.execute("UPDATE comparison_history SET user_id = ? WHERE user_id = ?", (user_id, guest_user_id))
+            # Move guest preferences if user doesn't have them yet
             guest_prefs = conn.execute(
-                "SELECT key, value FROM user_preferences WHERE user_id = 'guest'"
+                "SELECT key, value FROM user_preferences WHERE user_id = ?",
+                (guest_user_id,),
             ).fetchall()
             for pref in guest_prefs:
                 conn.execute(
@@ -280,6 +283,7 @@ class Database:
                     """,
                     (user_id, pref["key"], pref["value"]),
                 )
+            conn.execute("DELETE FROM user_preferences WHERE user_id = ?", (guest_user_id,))
         return {"migrated": counts["total"]}
 
     # --- Per-User Preferences ---

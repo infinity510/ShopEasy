@@ -88,13 +88,31 @@ async def test_google_oauth_flow_and_strict_account_isolation(tmp_path: Path) ->
     await client_bob.start_server()
 
     try:
-        # Configure Google OAuth settings
-        set_resp = await client_alice.post(
+        # Unauthenticated guests cannot overwrite instance-wide settings
+        unauth_set_resp = await client_alice.post(
             "/api/settings",
             json={"google_client_id": client_id, "google_client_secret": client_secret},
         )
-        assert set_resp.status == 200
-        assert (await set_resp.json())["settings"]["google_oauth_configured"] is True
+        assert unauth_set_resp.status == 401
+
+        # Configure Google OAuth settings on the server database (admin / env level)
+        from app.main import DB_KEY
+
+        app[DB_KEY].set_setting("google_client_id", client_id)
+        app[DB_KEY].set_setting("google_client_secret", client_secret)
+        health_data = await (await client_alice.get("/api/health")).json()
+        assert health_data["settings"]["google_oauth_configured"] is True
+
+        # Bob creates an anonymous guest list in his own browser session; Alice's import must NOT steal it
+        bob_guest_resp = await client_bob.post(
+            "/api/lists",
+            json={
+                "name": "Bob Private Guest List",
+                "products": [{"name": "Sony WH-1000XM5", "quantity": 1}],
+                "selected_sites": ["amazon_in"],
+            },
+        )
+        assert bob_guest_resp.status == 201
 
         # Guest creates a shopping list before signing in
         guest_list_resp = await client_alice.post(
@@ -199,7 +217,7 @@ async def test_tampered_session_cookie_is_rejected(tmp_path: Path) -> None:
         client.session.cookie_jar.update_cookies({SESSION_COOKIE_NAME: "fake_token.bad_sig"})
         me = await (await client.get("/api/auth/me")).json()
         assert me["user"]["is_authenticated"] is False
-        assert me["user"]["id"] == "guest"
+        assert me["user"]["id"].startswith("guest:")
     finally:
         await client.close()
 
@@ -244,11 +262,16 @@ async def test_legacy_sqlite_schema_migrates_cleanly(tmp_path: Path) -> None:
     conn.close()
 
     app = create_app(db_path=legacy_db)
+    from app.main import DB_KEY
+
+    migrated_lists = app[DB_KEY].get_saved_lists(user_id="guest")
+    assert len(migrated_lists) == 1
+    assert migrated_lists[0]["name"] == "Old List"
+
     client = TestClient(TestServer(app))
     await client.start_server()
     try:
         lists = await (await client.get("/api/lists")).json()
-        assert len(lists["lists"]) == 1
-        assert lists["lists"][0]["name"] == "Old List"
+        assert lists["lists"] == []
     finally:
         await client.close()

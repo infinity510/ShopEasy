@@ -1,26 +1,26 @@
-import { renderAuthHeader } from "./components/authModal.js?v=20261218o";
-import { renderBasketOptimizer } from "./components/basketOptimizer.js?v=20261218o";
-import { renderCategoryOptionsPage } from "./components/categoryOptions.js?v=20261218o";
-import { renderChatWidget } from "./components/chatWidget.js?v=20261218o";
-import { renderCompareTray, renderSideCompareModal } from "./components/compareDrawer.js?v=20261218o";
-import { renderDealDetailsPage } from "./components/dealDetails.js?v=20261218o";
-import { renderDealerMatrix } from "./components/dealerMatrix.js?v=20261218o";
-import { renderFilterBar } from "./components/filterBar.js?v=20261218o";
+import { renderAuthHeader } from "./components/authModal.js?v=20261218v";
+import { renderBasketOptimizer } from "./components/basketOptimizer.js?v=20261218v";
+import { renderCategoryOptionsPage } from "./components/categoryOptions.js?v=20261218v";
+import { renderChatWidget } from "./components/chatWidget.js?v=20261218v";
+import { renderCompareTray, renderSideCompareModal } from "./components/compareDrawer.js?v=20261218v";
+import { renderDealDetailsPage } from "./components/dealDetails.js?v=20261218v";
+import { renderDealerMatrix } from "./components/dealerMatrix.js?v=20261218v";
+import { renderFilterBar } from "./components/filterBar.js?v=20261218v";
 import {
   formatLocationHelper,
   formatLocationStatus,
   renderSearchPage,
-} from "./components/productQueue.js?v=20261218o";
-import { openSavedListsModal, openSettingsModal } from "./components/settingsModal.js?v=20261218o";
-import { renderSitesPage } from "./components/siteSelector.js?v=20261218o";
-import { renderWinnerSummary } from "./components/winnerSummary.js?v=20261218o";
+} from "./components/productQueue.js?v=20261218v";
+import { openSavedListsModal, openSettingsModal } from "./components/settingsModal.js?v=20261218v";
+import { renderSitesPage } from "./components/siteSelector.js?v=20261218v";
+import { renderWinnerSummary } from "./components/winnerSummary.js?v=20261218v";
 import {
   apiFetch,
   escapeHtml,
   formatMoney,
   renderSearchLoadingBanner,
   showToast,
-} from "./utils.js?v=20261218o";
+} from "./utils.js?v=20261218v";
 
 function defaultFilters() {
   return {
@@ -111,6 +111,7 @@ const state = {
   selectedOfferId: null,
   optionSteps: [],
   activeOptionStepIdx: 0,
+  visualDesignsByProduct: {},
   tableSiteFilter: "all",
   tableSort: "rank",
   showFilteredOffers: false,
@@ -533,6 +534,7 @@ const searchPageHandlers = {
     state.productCategories = [];
     state.productCategoriesQuerySig = "";
     state.optionSteps = [];
+    state.visualDesignsByProduct = {};
     state.comparison = null;
     state.selectedOfferId = null;
     renderApp();
@@ -571,12 +573,81 @@ const searchPageHandlers = {
   },
 };
 
+async function loadVisualDesignsForProduct(prodIdx, forceRefresh = false) {
+  const prod = state.products[prodIdx];
+  if (!prod) return;
+  const browseName = prod.orig_query_name || prod.name;
+  const cacheSig = JSON.stringify({
+    q: browseName,
+    cat: prod.category_group || "",
+    color: prod.preferences?.color || "",
+    design: prod.preferences?.design || "",
+    fit: prod.preferences?.fit || "",
+    fabric: prod.preferences?.fabric || "",
+    occasion: prod.preferences?.occasion || "",
+    sites: [...(state.selectedSites || [])].sort().join(","),
+    loc: state.location?.pincode || state.location?.city || "",
+  });
+  const existing = state.visualDesignsByProduct[prodIdx];
+  if (!forceRefresh && existing && existing.sig === cacheSig && (existing.loading || existing.designs?.length)) {
+    return;
+  }
+  state.visualDesignsByProduct[prodIdx] = {
+    sig: cacheSig,
+    loading: true,
+    query: browseName,
+    stores_checked: existing?.stores_checked || [],
+    designs: existing?.designs || [],
+    activeStyle: existing?.activeStyle || "all",
+    error: "",
+  };
+  if (state.page === "options") renderCurrentPage();
+
+  try {
+    const res = await apiFetch("/api/search/visual-designs", {
+      method: "POST",
+      body: JSON.stringify({
+        query: {
+          ...prod,
+          name: browseName,
+        },
+        selected_sites: state.selectedSites,
+        location: state.location,
+        limit: 60,
+      }),
+    });
+    state.visualDesignsByProduct[prodIdx] = {
+      sig: cacheSig,
+      loading: false,
+      query: res.query || browseName,
+      stores_checked: res.stores_checked || [],
+      designs: res.designs || [],
+      activeStyle: "all",
+      error: "",
+    };
+  } catch (err) {
+    state.visualDesignsByProduct[prodIdx] = {
+      sig: cacheSig,
+      loading: false,
+      query: browseName,
+      stores_checked: [],
+      designs: [],
+      activeStyle: "all",
+      error: err.message || "Could not load store designs right now.",
+    };
+  }
+  if (state.page === "options") renderCurrentPage();
+}
+
 const optionsPageHandlers = {
   onSelectIntent: async (stepIdx, prodIdx, intentOpt) => {
     const prod = state.products[prodIdx];
     const step = state.optionSteps[stepIdx];
     if (!prod || !step || !intentOpt) return;
     prod.name = intentOpt.query || prod.name;
+    prod.orig_query_name = prod.name;
+    prod.selected_design = null;
+    prod._designInferredKeys = [];
     prod.category_group = intentOpt.category_group || "general";
     prod.resolved_intent = intentOpt.label || "";
     prod.preferences = {};
@@ -585,12 +656,27 @@ const optionsPageHandlers = {
     step.category_group = prod.category_group;
     step.category_label = intentOpt.label || step.category_label;
     step.defaults = {};
-    step.option_groups = step.category_group.startsWith("groceries")
-      ? [
-          { key: "weight", label: "Pack Weight", options: ["Any", "500 g", "1 kg", "2 kg", "5 kg", "10 kg"] },
-          { key: "quality", label: "Grade / Preference", options: ["Any", "Regular", "Organic", "Premium"] },
-        ]
-      : [];
+    step.supports_visual_designs = ["apparel_top", "apparel_bottom", "footwear"].includes(step.category_group);
+    try {
+      const analyzeRes = await apiFetch("/api/search/analyze", {
+        method: "POST",
+        body: JSON.stringify({
+          products: [{ name: prod.name, category_group: prod.category_group, quantity: prod.quantity || 1 }],
+        }),
+      });
+      const analyzedItem = (analyzeRes.products || [])[0];
+      if (analyzedItem) {
+        step.option_groups = analyzedItem.option_groups || [];
+        step.defaults = analyzedItem.defaults || {};
+      }
+    } catch {
+      step.option_groups = step.category_group.startsWith("groceries")
+        ? [
+            { key: "weight", label: "Pack Weight", options: ["Any", "500 g", "1 kg", "2 kg", "5 kg", "10 kg"] },
+            { key: "quality", label: "Grade / Preference", options: ["Any", "Regular", "Organic", "Premium"] },
+          ]
+        : [];
+    }
     state.productCategories = Array.from(
       new Set(state.products.map((p) => p.category_group).filter(Boolean))
     );
@@ -598,6 +684,9 @@ const optionsPageHandlers = {
       .map((p) => `${p.name.trim().toLowerCase()}:${p.category_group || ""}`)
       .join("|");
     await syncSitesForLocation(state.location);
+    if (step.supports_visual_designs) {
+      loadVisualDesignsForProduct(prodIdx, true);
+    }
     renderCurrentPage();
   },
   onSetOption: (prodIdx, key, val) => {
@@ -613,8 +702,91 @@ const optionsPageHandlers = {
     prod.variant = Object.values(nextPrefs).filter(Boolean).join(" · ");
     renderCurrentPage();
   },
+  onRefreshVisualDesigns: (prodIdx) => loadVisualDesignsForProduct(prodIdx, true),
+  onSetVisualDesignFilter: (prodIdx, styleKey) => {
+    const vis = state.visualDesignsByProduct[prodIdx];
+    if (!vis) return;
+    vis.activeStyle = styleKey || "all";
+    renderCurrentPage();
+    const scrollEl = document.getElementById("design-gallery-scroll");
+    if (scrollEl) scrollEl.scrollTop = 0;
+  },
+  onSelectVisualDesign: (prodIdx, design) => {
+    const prod = state.products[prodIdx];
+    if (!prod || !design) return;
+    const prevScrollEl = document.getElementById("design-gallery-scroll");
+    const savedScrollTop = prevScrollEl ? prevScrollEl.scrollTop : 0;
+    const restoreScroll = () => {
+      const nextScrollEl = document.getElementById("design-gallery-scroll");
+      if (nextScrollEl) nextScrollEl.scrollTop = savedScrollTop;
+    };
+    const clearDesignInferredPrefs = () => {
+      const nextPrefs = { ...(prod.preferences || {}) };
+      for (const k of prod._designInferredKeys || []) {
+        delete nextPrefs[k];
+      }
+      prod._designInferredKeys = [];
+      return nextPrefs;
+    };
+    if (!prod.orig_query_name) prod.orig_query_name = prod.name;
+    if (prod.selected_design && prod.selected_design.id === design.id) {
+      delete prod.selected_design;
+      prod.name = prod.orig_query_name;
+      prod.resolved_intent = "";
+      prod.preferences = clearDesignInferredPrefs();
+      prod.variant = Object.values(prod.preferences).filter(Boolean).join(" · ");
+      renderCurrentPage();
+      restoreScroll();
+      return;
+    }
+    prod.selected_design = design;
+    prod.name = design.clean_query || design.title;
+    prod.resolved_intent = design.clean_query || design.title;
+    const nextPrefs = clearDesignInferredPrefs();
+    const inferred = [];
+    if (design.color && !nextPrefs.color) {
+      nextPrefs.color = design.color;
+      inferred.push("color");
+    }
+    if (design.fit_type && !nextPrefs.fit) {
+      nextPrefs.fit = design.fit_type;
+      inferred.push("fit");
+    }
+    if (design.fabric_type && !nextPrefs.fabric) {
+      nextPrefs.fabric = design.fabric_type;
+      inferred.push("fabric");
+    }
+    if (design.design_tags && design.design_tags.length && !nextPrefs.design) {
+      nextPrefs.design = design.design_tags[0];
+      inferred.push("design");
+    }
+    prod._designInferredKeys = inferred;
+    prod.preferences = nextPrefs;
+    prod.variant = Object.values(nextPrefs).filter(Boolean).join(" · ");
+    renderCurrentPage();
+    restoreScroll();
+  },
+  onClearVisualDesign: (prodIdx) => {
+    const prod = state.products[prodIdx];
+    if (!prod) return;
+    if (prod.orig_query_name) prod.name = prod.orig_query_name;
+    delete prod.selected_design;
+    prod.resolved_intent = "";
+    const nextPrefs = { ...(prod.preferences || {}) };
+    for (const k of prod._designInferredKeys || []) {
+      delete nextPrefs[k];
+    }
+    prod._designInferredKeys = [];
+    prod.preferences = nextPrefs;
+    prod.variant = Object.values(nextPrefs).filter(Boolean).join(" · ");
+    renderCurrentPage();
+  },
   onJumpOptionStep: (idx) => {
     state.activeOptionStepIdx = idx;
+    const nextStep = state.optionSteps[idx];
+    if (nextStep && nextStep.supports_visual_designs) {
+      loadVisualDesignsForProduct(nextStep.product_index, false);
+    }
     renderCurrentPage();
   },
   onBackToSearch: () => navigate("search"),
@@ -944,8 +1116,8 @@ function renderResultsPage(container) {
       ${
         state.isComparing
           ? renderSearchLoadingBanner(
-              "Opening virtual browsers across selected stores...",
-              "Checking live prices, bank discounts, delivery fees & product specifications for your PIN"
+              "Refreshing prices across selected stores...",
+              "Checking current prices, discounts, delivery fees & product details for your area"
             )
           : ""
       }
@@ -1302,11 +1474,15 @@ async function startSmartSearch() {
     }
     state.optionSteps = steps;
     state.activeOptionStepIdx = 0;
+    state.visualDesignsByProduct = {};
 
     if (steps.length > 0) {
       state.isComparing = false;
       state.loadingStage = "";
       navigate("options");
+      if (steps[0].supports_visual_designs) {
+        loadVisualDesignsForProduct(steps[0].product_index, false);
+      }
     } else {
       await runComparison();
     }

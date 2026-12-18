@@ -10,6 +10,20 @@ export function escapeHtml(value) {
     .replace(/'/g, "&#39;");
 }
 
+export function safeHttpUrl(rawUrl) {
+  const s = (rawUrl == null ? "" : String(rawUrl)).trim();
+  if (!s) return "";
+  try {
+    const parsed = new URL(s, window.location.origin);
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+      return parsed.href;
+    }
+  } catch {
+    // Reject malformed or dangerous schemes (e.g. javascript:, data:, vbscript:)
+  }
+  return "";
+}
+
 export function formatMoney(amount) {
   if (amount == null || Number.isNaN(Number(amount))) return "—";
   return `₹${Number(amount).toLocaleString("en-IN", {
@@ -113,8 +127,8 @@ export function showToast(message, variant = "info") {
 }
 
 export function renderSearchLoadingBanner(
-  title = "Opening virtual browsers across stores...",
-  subtitle = "Checking live website prices, bank discounts, delivery fees & product specifications"
+  title = "Checking prices across stores...",
+  subtitle = "Finding the latest prices, discounts, delivery fees & product details"
 ) {
   return `
     <div class="ai-loading-banner" role="status" aria-live="polite">
@@ -167,24 +181,26 @@ export function renderSpecsGrid(specs = []) {
   `;
 }
 
+export function renderOfferThumb(offer, large = false) {
+  const src = offer && offer.image_url ? String(offer.image_url).trim() : "";
+  if (!src) return "";
+  return `<img class="offer-thumb ${large ? "lg" : ""}" src="${escapeHtml(
+    src
+  )}" alt="" loading="lazy" onerror="this.remove()" />`;
+}
+
 export function renderPriceSourceBadge(offer, verifiedFallbackLabel = "") {
   if (!offer) return "";
   if (offer.source_mode === "live_api") {
     if (offer.price_source_label === "Live Store Page") {
-      if ((offer.notes || "").includes("Live DOM verified") && offer.key_specs && offer.key_specs.length) {
-        return `<span class="pill pill-success" title="Virtual browser opened the product page for live price, discounts, delivery fee & specifications">Live + Specs</span>`;
-      }
-      return `<span class="pill pill-success" title="Loaded dynamically from live website DOM via ShopEasy virtual browser engine">Live Page</span>`;
+      return `<span class="pill pill-success" title="Live price checked directly from the store today">Live Page</span>`;
     }
-    if (offer.price_source_label === "Store Index Quote") {
-      return `<span class="pill pill-success" title="Indexed from public store product listing">Index</span>`;
-    }
-    return `<span class="pill pill-success" title="Fetched via live Google Shopping India feed">Live</span>`;
+    return `<span class="pill pill-success" title="Current store price">Live</span>`;
   }
   if (offer.source_mode === "manual" || offer.source_mode === "url_metadata") {
     return verifiedFallbackLabel
       ? `<span class="pill pill-info">${escapeHtml(verifiedFallbackLabel)}</span>`
       : "";
   }
-  return `<span class="pill pill-warning" title="Reference estimate — open store to check live PIN price">~Est.</span>`;
+  return `<span class="pill pill-warning" title="Estimated price — open store to confirm for your PIN">~Est.</span>`;
 }

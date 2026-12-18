@@ -2,15 +2,70 @@
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import re
+import socket
 from typing import Any, Optional
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 import httpx
 from bs4 import BeautifulSoup
 
 from app.models import MarketplaceInfo
+
+_MAX_HTML_BYTES = 1_500_000
+_MAX_REDIRECTS = 3
+_BLOCKED_HOSTNAMES = frozenset({"localhost", "localhost.localdomain", "ip6-localhost", "ip6-loopback"})
+
+
+def _is_public_ip(ip_str: str) -> bool:
+    try:
+        ip_obj = ipaddress.ip_address(ip_str)
+    except ValueError:
+        return False
+    return bool(
+        ip_obj.is_global
+        and not ip_obj.is_private
+        and not ip_obj.is_loopback
+        and not ip_obj.is_link_local
+        and not ip_obj.is_multicast
+        and not ip_obj.is_reserved
+        and not ip_obj.is_unspecified
+    )
+
+
+def validate_public_http_url(raw_url: str) -> tuple[bool, str]:
+    """Ensure URL is http/https and resolves strictly to public, non-internal IP addresses."""
+    parsed = urlparse((raw_url or "").strip())
+    if parsed.scheme not in ("http", "https") or not parsed.netloc or not parsed.hostname:
+        return False, "Please enter a valid http/https product URL."
+    if parsed.username or parsed.password:
+        return False, "URLs with embedded credentials are not allowed."
+
+    host = parsed.hostname.strip().lower().rstrip(".")
+    if not host or host in _BLOCKED_HOSTNAMES or host.endswith((".local", ".internal", ".localhost")):
+        return False, "Internal or local hostnames are not allowed."
+
+    # Check literal IP directly if provided
+    try:
+        ipaddress.ip_address(host)
+        if not _is_public_ip(host):
+            return False, "Private or loopback IP addresses are not allowed."
+        return True, ""
+    except ValueError:
+        pass
+
+    try:
+        addr_infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+    except OSError:
+        # Let httpx report unreachable if DNS fails or offline
+        return True, ""
+
+    resolved_ips = {info[4][0] for info in addr_infos if info[4]}
+    if not resolved_ips or not all(_is_public_ip(ip) for ip in resolved_ips):
+        return False, "URLs resolving to private or internal networks are not allowed."
+    return True, ""
 
 _BOT_MARKERS = (
     "captcha",
@@ -84,12 +139,14 @@ def _extract_json_ld_product(soup: BeautifulSoup) -> dict[str, Any]:
 
 
 async def parse_product_url(url: str, site_map: dict[str, MarketplaceInfo]) -> dict[str, Any]:
-    """Fetch public page metadata honestly; never bypasses anti-bot/CAPTCHA gates."""
-    parsed = urlparse(url.strip())
-    if parsed.scheme not in ("http", "https") or not parsed.netloc:
-        return {"status": "invalid", "message": "Please enter a valid http/https product URL."}
+    """Fetch public page metadata honestly; never bypasses anti-bot/CAPTCHA gates or internal SSRF."""
+    current_url = url.strip()
+    is_safe, err_msg = validate_public_http_url(current_url)
+    if not is_safe:
+        return {"status": "invalid", "message": err_msg}
 
-    matched_site = detect_site_from_url(url, site_map)
+    parsed = urlparse(current_url)
+    matched_site = detect_site_from_url(current_url, site_map)
     headers = {
         "User-Agent": (
             "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
@@ -100,8 +157,23 @@ async def parse_product_url(url: str, site_map: dict[str, MarketplaceInfo]) -> d
     }
 
     try:
-        async with httpx.AsyncClient(timeout=8.0, follow_redirects=True) as client:
-            resp = await client.get(url, headers=headers)
+        async with httpx.AsyncClient(timeout=8.0, follow_redirects=False) as client:
+            resp: Optional[httpx.Response] = None
+            for _ in range(_MAX_REDIRECTS + 1):
+                resp = await client.get(current_url, headers=headers)
+                if resp.status_code in (301, 302, 303, 307, 308):
+                    loc = (resp.headers.get("location") or "").strip()
+                    if not loc:
+                        break
+                    next_url = urljoin(current_url, loc)
+                    next_safe, next_err = validate_public_http_url(next_url)
+                    if not next_safe:
+                        return {"status": "invalid", "message": next_err}
+                    current_url = next_url
+                    matched_site = detect_site_from_url(current_url, site_map) or matched_site
+                    continue
+                break
+            assert resp is not None
     except httpx.HTTPError as exc:
         return {
             "status": "unreachable",
@@ -110,7 +182,7 @@ async def parse_product_url(url: str, site_map: dict[str, MarketplaceInfo]) -> d
             "message": f"Could not reach URL ({type(exc).__name__}). Enter offer details manually below.",
         }
 
-    html = resp.text or ""
+    html = (resp.text or "")[:_MAX_HTML_BYTES]
     lower_html = html[:12000].lower()
 
     if resp.status_code in (403, 429, 503) or any(marker in lower_html for marker in _BOT_MARKERS):

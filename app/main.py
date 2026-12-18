@@ -15,10 +15,13 @@ from pydantic import ValidationError
 from app.agent_search import analyze_search_queries
 from app.assistant import answer_chat_query
 from app.auth import (
+    GUEST_COOKIE_NAME,
     SESSION_COOKIE_NAME,
     build_google_auth_url,
+    consume_new_guest_cookie,
     exchange_code_for_google_user,
     get_current_user,
+    get_guest_visitor_id,
     get_or_create_hmac_secret,
     sign_session_cookie,
     verify_google_id_token,
@@ -58,6 +61,7 @@ from app.models import (
     SettingsUpdate,
     UserPreferencesUpdate,
     VerifyLiveOfferRequest,
+    VisualDesignSearchRequest,
 )
 from app.service import ComparisonService, comparison_to_csv
 
@@ -106,7 +110,25 @@ def create_app(
         browser_engine=browser_engine,
     )
 
-    app = web.Application()
+    @web.middleware
+    async def _guest_cookie_middleware(
+        request: web.Request,
+        handler: Any,
+    ) -> web.StreamResponse:
+        response = await handler(request)
+        new_guest_cookie = consume_new_guest_cookie(request)
+        if new_guest_cookie and GUEST_COOKIE_NAME not in response.cookies:
+            response.set_cookie(
+                GUEST_COOKIE_NAME,
+                str(new_guest_cookie),
+                max_age=30 * 24 * 3600,
+                httponly=True,
+                samesite="Lax",
+                path="/",
+            )
+        return response
+
+    app = web.Application(middlewares=[_guest_cookie_middleware])
     app[DB_KEY] = db
     app[SERVICE_KEY] = service
 
@@ -164,7 +186,12 @@ def create_app(
         user = get_current_user(request, db)
         client_id, client_secret = db.get_google_oauth_config()
         prefs = db.get_user_preferences(user.id)
-        guest_counts = db.count_guest_items() if user.is_authenticated else {"total": 0}
+        guest_id = get_guest_visitor_id(request, db) if user.is_authenticated else None
+        guest_counts = (
+            db.count_guest_items(guest_id)
+            if (user.is_authenticated and guest_id)
+            else {"saved_lists": 0, "custom_offers": 0, "custom_sites": 0, "history": 0, "total": 0}
+        )
         return web.json_response(
             {
                 "user": user.model_dump(),
@@ -259,8 +286,12 @@ def create_app(
         user = get_current_user(request, db)
         if not user.is_authenticated:
             return _json_error("Sign in with Google first to import guest data.", 401)
-        result = db.migrate_guest_data_to_user(user.id)
-        return web.json_response(result)
+        guest_id = get_guest_visitor_id(request, db)
+        result = db.migrate_guest_data_to_user(user.id, guest_user_id=guest_id) if guest_id else {"migrated": 0}
+        resp = web.json_response(result)
+        if guest_id:
+            resp.del_cookie(GUEST_COOKIE_NAME, path="/")
+        return resp
 
     async def get_preferences(request: web.Request) -> web.Response:
         user = get_current_user(request, db)
@@ -457,6 +488,12 @@ def create_app(
         )
         return web.json_response(analysis)
 
+    async def search_visual_designs(request: web.Request) -> web.Response:
+        user = get_current_user(request, db)
+        req = await _parse_model(request, VisualDesignSearchRequest)
+        result = await service.find_visual_designs(req, user_id=user.id)
+        return web.json_response(result)
+
     # --- Comparison & Rescore ---
     async def compare(request: web.Request) -> web.Response:
         user = get_current_user(request, db)
@@ -638,6 +675,8 @@ def create_app(
 
     async def update_settings(request: web.Request) -> web.Response:
         user = get_current_user(request, db)
+        if not user.is_authenticated:
+            return _json_error("Authentication required to modify server settings.", 401)
         payload = await _parse_model(request, SettingsUpdate)
         if payload.currency:
             db.set_setting("currency", DEFAULT_CURRENCY)
@@ -695,6 +734,7 @@ def create_app(
     app.router.add_delete("/api/sites/{site_id}", delete_site)
     app.router.add_get("/api/catalog/suggestions", catalog_suggestions)
     app.router.add_post("/api/search/analyze", search_analyze)
+    app.router.add_post("/api/search/visual-designs", search_visual_designs)
     app.router.add_post("/api/compare", compare)
     app.router.add_post("/api/rescore", rescore)
     app.router.add_post("/api/offers/parse-url", parse_url)

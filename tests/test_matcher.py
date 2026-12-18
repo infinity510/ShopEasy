@@ -322,14 +322,11 @@ async def test_ai_disambiguation_separates_fruit_apple_from_apple_electronics(
     client = TestClient(TestServer(app))
     await client.start_server()
     try:
-        await client.post(
-            "/api/settings",
-            json={"clear_llm_keys": True},
-        )
-        await client.post(
-            "/api/settings",
-            json={"openrouter_api_key": "or_test_free_1234"},
-        )
+        from app.main import DB_KEY
+
+        app[DB_KEY].delete_setting("gemini_api_key")
+        app[DB_KEY].delete_setting("groq_api_key")
+        app[DB_KEY].set_setting("openrouter_api_key", "or_test_free_1234")
 
         # Analyze detects ambiguity cleanly across OpenRouter Free without hardcoding
         r_an = await client.post(

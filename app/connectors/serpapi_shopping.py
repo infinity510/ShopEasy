@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import uuid
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 
@@ -94,9 +95,18 @@ _OUT_OF_STOCK_PHRASES = (
     "currently out of stock",
     "temporarily out of stock",
     "currently unavailable",
+    "temporarily unavailable",
+    "item is unavailable",
+    "product is unavailable",
+    "no longer available",
     "sold out",
-    "notify me when in stock",
+    "notify me",
     "not in stock",
+    "no sellers available",
+    "currently undeliverable",
+    "not deliverable",
+    "not serviceable",
+    "discontinued",
 )
 
 
@@ -105,19 +115,95 @@ def looks_out_of_stock(*texts: Any) -> bool:
     return any(marker in combined for marker in _OUT_OF_STOCK_PHRASES)
 
 
+def has_out_of_stock_jsonld_availability(availability: Any) -> bool:
+    """Detect Schema.org unavailable states (OutOfStock, SoldOut, Discontinued, PreOrder)."""
+    avail = str(availability or "").strip().lower()
+    if not avail:
+        return False
+    return any(
+        tok in avail
+        for tok in (
+            "outofstock",
+            "out_of_stock",
+            "out of stock",
+            "soldout",
+            "sold_out",
+            "discontinued",
+            "backorder",
+        )
+    )
+
+
+_DESIGN_STYLE_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("Polo / Collar", ("polo", "collared", "collar")),
+    ("Striped", ("striped", "stripes", "stripe", "pin stripe", "dharidar")),
+    ("Checked", ("checked", "checkered", "checks", "plaid", "tartan", "gingham")),
+    ("Floral", ("floral", "flower print", "botanical", "rose print")),
+    ("Polka Dot", ("polka", "dot print", "dots")),
+    ("Printed", ("printed", "all over print", "all-over print", "paisley", "block print", "abstract", "chhapa")),
+    ("Graphic", ("graphic", "typography", "slogan")),
+    ("Embroidered", ("embroidered", "embroidery", "chikankari", "kadhai", "sequin", "schiffli", "lace")),
+    ("Pleated", ("pleated", "pleats", "knife pleat", "accordion")),
+    ("A-Line", ("a-line", "a line")),
+    ("Flared", ("flared", "flare", "skater", "fit and flare", "fit & flare")),
+    ("Wrap", ("wrap", "wrap-around", "tie-front", "tie front")),
+    ("Tiered / Ruffled", ("tiered", "layered", "ruffled", "ruffle", "frill")),
+    ("Pencil / Tube", ("pencil", "tube skirt", "bodycon", "straight fit skirt", "straight skirt")),
+    ("Midi", ("midi", "mid-calf", "calf length")),
+    ("Maxi", ("maxi", "full length", "floor length", "ankle length")),
+    ("Mini", ("mini skirt", "mini length", "short skirt", "above knee")),
+    ("High-Waist", ("high waist", "high-waist", "high rise", "high-rise")),
+    ("Denim", ("denim", "chambray", "jean")),
+    ("Anarkali / Ethnic", ("anarkali", "bandhani", "leheriya", "banarasi", "kalamkari", "ethnic", "ikat")),
+    ("Colorblock", ("colorblock", "color block", "colourblock")),
+    ("Round Neck", ("round neck", "crew neck", "crewneck")),
+    ("V-Neck", ("v-neck", "v neck")),
+    ("Washed Denim", ("washed", "stonewash", "acid wash", "faded")),
+    ("Distressed", ("distressed", "ripped", "torn")),
+    ("Sneaker", ("sneaker", "sneakers", "high top", "low top")),
+    ("Running", ("running", "jogger", "training shoe", "sports shoe")),
+    ("Loafer / Slip-On", ("loafer", "slip-on", "slip on", "moccasin", "mule")),
+    ("Heels / Wedges", ("heels", "stiletto", "block heel", "wedge", "pumps")),
+    ("Flats / Sandals", ("ballerina", "flats", "sandal", "kolhapuri", "jutti", "sliders")),
+    ("Solid", ("solid", "plain")),
+)
+
+
+def infer_design_tags(text: str) -> list[str]:
+    """Extract crisp apparel/footwear design & pattern tags from a product title."""
+    low = f" {(text or '').lower()} "
+    tags: list[str] = []
+    for label, keywords in _DESIGN_STYLE_RULES:
+        if any(f" {kw} " in low or kw in low for kw in keywords):
+            if label not in tags:
+                tags.append(label)
+    return tags[:4]
+
+
+def infer_design_style(text: str) -> str:
+    tags = infer_design_tags(text)
+    return " · ".join(tags) if tags else ""
+
+
+def _host_matches_domain(hostname: str, domain: str) -> bool:
+    host = (hostname or "").strip().lower().removeprefix("www.")
+    dom = (domain or "").strip().lower().removeprefix("www.")
+    return bool(host and dom and (host == dom or host.endswith(f".{dom}")))
+
+
 def match_site(source_text: str, link: str, site_map: dict[str, MarketplaceInfo]) -> MarketplaceInfo | None:
     """Map a Google Shopping merchant name or URL onto a known ShopEasy marketplace."""
     norm_src = normalize_text(source_text)
-    raw_src_lower = (source_text or "").lower()
-    norm_link = link.lower()
+    raw_src_lower = (source_text or "").strip().lower()
+    link_host = (urlparse(link or "").hostname or "").lower().removeprefix("www.")
     src_tokens = norm_src.split()
 
     for site in site_map.values():
         dom = site.domain.lower()
-        if dom and (dom in norm_link or dom in raw_src_lower):
+        if _host_matches_domain(link_host, dom) or _host_matches_domain(raw_src_lower, dom):
             return site
         for extra_dom in _SITE_EXTRA_DOMAINS.get(site.id, ()):
-            if extra_dom in norm_link or extra_dom in raw_src_lower:
+            if _host_matches_domain(link_host, extra_dom) or _host_matches_domain(raw_src_lower, extra_dom):
                 return site
 
     for alias, target_id in _SITE_SOURCE_ALIASES.items():
@@ -146,7 +232,7 @@ def parse_delivery_fee(
     """Extract live delivery fee, confirmation flag, and human note without inventing fake Free labels."""
     if shipping_rate_value is not None and shipping_rate_value >= 0:
         fee = float(shipping_rate_value)
-        return fee, True, "Shipping fee confirmed from store schema"
+        return fee, True, "Delivery fee verified on store page"
 
     text = (delivery_text or "").strip()
     low = text.lower()
@@ -210,6 +296,8 @@ def build_live_offer(
     brand: str = "",
     notes: str = "Fetched via Live Google Shopping API",
     shipping_rate_value: float | None = None,
+    image_url: str = "",
+    design_style: str = "",
 ) -> DealerOffer:
     """Build a normalized live DealerOffer shared across SerpAPI and Serper connectors."""
     deliv_low = delivery_text.lower()
@@ -260,6 +348,8 @@ def build_live_offer(
         cod_available=True,
         product_url=final_url,
         is_direct_product_url=is_direct,
+        image_url=(image_url or "").strip(),
+        design_style=design_style or infer_design_style(title),
         source_mode="live_api",
         price_source_label="Live Store Quote",
         notes=delivery_text or notes,
@@ -343,6 +433,7 @@ class SerpApiShoppingProvider(MarketplaceProvider):
                     delivery_text=str(item.get("delivery", "")),
                     brand=str(item.get("brand") or ""),
                     notes="Fetched via Google Shopping API",
+                    image_url=str(item.get("thumbnail") or "").strip(),
                 )
             )
 

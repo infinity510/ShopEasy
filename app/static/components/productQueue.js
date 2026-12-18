@@ -76,18 +76,79 @@ export function renderSearchPage(container, state, handlers) {
   const siteById = new Map((sites || []).map((s) => [s.id, s]));
   const previewStores = PREVIEW_STORE_IDS.map((id) => siteById.get(id)).filter(Boolean);
 
+  const categoryTips = [
+    {
+      id: "groceries",
+      title: "Groceries &amp; Staples",
+      subtitle: "Atta, rice, veggies, dairy &amp; daily essentials",
+      badge: "Compare Fast Delivery",
+      image: "/static/assets/cat-groceries.jpg",
+      placeholder: "Try: Basmati Rice 1kg, Tata Besan, Fresh Apples, Amul Butter...",
+      hint: "Tip: Search in English or Hinglish (like chini, aata, dal) — we compare pack prices &amp; quick-delivery fees.",
+    },
+    {
+      id: "fashion",
+      title: "Fashion &amp; Footwear",
+      subtitle: "Browse store photos, styles, sizes &amp; best prices",
+      badge: "Visual Style Picker",
+      image: "/static/assets/cat-fashion.jpg",
+      placeholder: "Try: Cotton Kurti, Slim Fit Jeans, Men's Casual Shirt, Sneakers...",
+      hint: "Tip: Clothing &amp; shoe searches let you preview live store style photos and pick your fit before comparing.",
+    },
+    {
+      id: "electronics",
+      title: "Electronics &amp; Audio",
+      subtitle: "Earbuds, smartwatches, phones &amp; accessories",
+      badge: "Warranty &amp; Bank Offers",
+      image: "/static/assets/cat-electronics.jpg",
+      placeholder: "Try: Wireless Earbuds, Smart Watch, Power Bank, Bluetooth Speaker...",
+      hint: "Tip: Compare warranty terms, bank card discounts &amp; genuine seller ratings side by side.",
+    },
+    {
+      id: "beauty",
+      title: "Beauty &amp; Personal Care",
+      subtitle: "Skincare, haircare, sunscreens &amp; grooming",
+      badge: "Genuine Sellers",
+      image: "/static/assets/cat-beauty.jpg",
+      placeholder: "Try: Vitamin C Serum, Sunscreen SPF 50, Gentle Face Wash...",
+      hint: "Tip: Filter by pack size and compare verified beauty stores alongside multi-category marketplaces.",
+    },
+  ];
+
   container.innerHTML = `
     <div class="search-hero-wrap">
-      <div class="search-hero-head">
-        <span class="pill pill-info hero-eyebrow">🇮🇳 Compare India’s Top 21 Shopping Apps</span>
-        <h2 class="search-hero-title">Find the Lowest Price &amp; Best Seller Near You</h2>
-        <p class="search-hero-subtitle">
-          Check prices, bank discounts, customer reviews, and real delivery speed at your PIN code — all in one simple view.
-        </p>
-      </div>
+      <section class="hero-banner-card">
+        <div class="hero-copy-col">
+          <span class="pill pill-info hero-eyebrow">🇮🇳 Compare India’s Top 21 Shopping Apps</span>
+          <h2 class="search-hero-title">
+            Find the Lowest Price &amp; <span class="hero-gradient-text">Best Seller</span> Near You
+          </h2>
+          <p class="search-hero-subtitle">
+            Check real checkout prices, bank offers, delivery fees &amp; genuine customer ratings for your PIN code — all in one simple view.
+          </p>
+          <div class="hero-benefit-pills">
+            <span class="hero-benefit-pill">✓ True Final Price</span>
+            <span class="hero-benefit-pill">✓ Local PIN Availability</span>
+            <span class="hero-benefit-pill">✓ Direct Store Links</span>
+          </div>
+        </div>
+        <div class="hero-visual-col">
+          <div class="hero-visual-frame">
+            <img
+              class="hero-visual-img"
+              src="/static/assets/hero-showcase.jpg"
+              alt="Compare groceries, fashion, electronics and beauty across top Indian stores"
+            />
+            <div class="hero-visual-caption">
+              <span class="hero-visual-dot" aria-hidden="true"></span>
+              <span>Smart savings across daily essentials, fashion &amp; tech</span>
+            </div>
+          </div>
+        </div>
+      </section>
 
       <div class="center-card search-stage-card">
-        <div class="search-field-card">
+        <div class="search-field-card search-field-card--product" id="product-entry-card">
           <div class="step-block-label">
             <span>What do you want to buy?</span>
             ${
@@ -126,7 +187,7 @@ export function renderSearchPage(container, state, handlers) {
               `
                     )
                     .join("")
-                : `<span class="small muted">Type a product and click <strong>Find Best Deals →</strong>, or click <strong>+ Add Item</strong> to compare multiple products.</span>`
+                : `<span id="search-helper-caption" class="small muted">Type a product and click <strong>Find Best Deals →</strong>, or click <strong>+ Add Item</strong> to compare multiple products.</span>`
             }
           </div>
         </div>
@@ -192,12 +253,43 @@ export function renderSearchPage(container, state, handlers) {
             ? renderSearchLoadingBanner(
                 state.loadingStage === "compare"
                   ? "Checking live websites & finding best deals..."
-                  : "AI is analyzing products & store availability...",
-                "Loading live website prices, checking stock & filtering for your PIN code"
+                  : "Checking available stores & matching options...",
+                "Finding live website prices, stock availability & delivery fees for your PIN code"
               )
             : ""
         }
       </div>
+
+      <section class="category-showcase-section" aria-label="Browse shopping categories">
+        <div class="category-showcase-head">
+          <h3 class="category-showcase-heading">Shop Smart Across Every Category</h3>
+          <span class="small muted">Tap a category card below to tailor your search bar</span>
+        </div>
+        <div class="category-showcase-grid">
+          ${categoryTips
+            .map(
+              (cat) => `
+            <button
+              type="button"
+              class="category-showcase-card"
+              data-category-focus="${cat.id}"
+              data-category-placeholder="${escapeHtml(cat.placeholder)}"
+              data-category-hint="${escapeHtml(cat.hint)}"
+            >
+              <img class="category-showcase-bg" src="${cat.image}" alt="" loading="lazy" />
+              <span class="category-showcase-scrim" aria-hidden="true"></span>
+              <span class="category-showcase-content">
+                <span class="category-showcase-badge">${cat.badge}</span>
+                <span class="category-showcase-title">${cat.title}</span>
+                <span class="category-showcase-sub">${cat.subtitle}</span>
+                <span class="category-showcase-cta">Search here ↑</span>
+              </span>
+            </button>
+          `
+            )
+            .join("")}
+        </div>
+      </section>
 
       <div class="trust-highlights" aria-hidden="true">
         <span class="trust-item">✓ Shows real final price with delivery &amp; card offers</span>
@@ -209,6 +301,7 @@ export function renderSearchPage(container, state, handlers) {
         previewStores.length
           ? `
         <div class="store-preview-strip" aria-label="Supported Indian shopping sites">
+          <div class="store-preview-label">Top Indian stores checked for your PIN code</div>
           <div class="store-preview-logos">
             ${previewStores
               .map(
@@ -369,6 +462,25 @@ export function renderSearchPage(container, state, handlers) {
     btn.addEventListener("click", () => {
       const idx = Number(btn.dataset.idx);
       handlers.onRemoveProduct(idx);
+    });
+  });
+
+  container.querySelectorAll("[data-category-focus]").forEach((card) => {
+    card.addEventListener("click", () => {
+      const nextPh = card.dataset.categoryPlaceholder;
+      const nextHint = card.dataset.categoryHint;
+      if (nextPh) nameInput.placeholder = nextPh;
+      const helperEl = container.querySelector("#search-helper-caption");
+      if (helperEl && nextHint) helperEl.innerHTML = nextHint;
+
+      const entryCard = container.querySelector("#product-entry-card");
+      if (entryCard) {
+        entryCard.classList.remove("is-spotlight");
+        void entryCard.offsetWidth;
+        entryCard.classList.add("is-spotlight");
+      }
+      nameInput.scrollIntoView({ behavior: "smooth", block: "center" });
+      setTimeout(() => nameInput.focus(), 180);
     });
   });
 

@@ -416,7 +416,9 @@ async def test_city_names_and_typos_resolve_with_fuzzy_and_llm_agent(tmp_path: P
     client = TestClient(TestServer(app))
     await client.start_server()
     try:
-        await client.post("/api/settings", json={"gemini_api_key": "test_gemini_key"})
+        from app.main import DB_KEY
+
+        app[DB_KEY].set_setting("gemini_api_key", "test_gemini_key")
 
         # Exact & typo city names resolve deterministically to canonical city + PIN
         for raw, expected_city, expected_pin in [

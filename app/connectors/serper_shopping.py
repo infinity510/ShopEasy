@@ -135,6 +135,7 @@ def _collect_serper_offers(
                 reviews=int(item.get("ratingCount") or 0),
                 delivery_text=str(item.get("delivery", "")),
                 notes="Fetched via Serper Google Shopping India",
+                image_url=str(item.get("imageUrl") or item.get("thumbnail") or "").strip(),
             )
         )
     return offers, suggested_sites
@@ -331,7 +332,11 @@ def _collect_serper_web_offer(
         raw_low = raw_link.lower()
         if any(bad in raw_low for bad in _BLOCKED_WEB_PATH_TOKENS):
             continue
-        is_store_url = any(d in raw_low for d in target_domains)
+        link_host = (urlparse(raw_link).hostname or "").lower().removeprefix("www.")
+        is_store_url = any(
+            link_host == d.removeprefix("www.") or link_host.endswith(f".{d.removeprefix('www.')}")
+            for d in target_domains
+        )
         is_product_url = is_store_url and any(m in raw_low for m in _PRODUCT_URL_MARKERS)
         clean_link = _clean_product_link(raw_link) if is_product_url else ""
         if clean_link and not best_direct_url:
@@ -448,14 +453,14 @@ class SerperShoppingProvider(MarketplaceProvider):
         self.api_key = api_key.strip()
         self.http_client = http_client
 
-    async def _fetch_shopping(self, client: httpx.AsyncClient, search_q: str) -> list[dict[str, Any]]:
+    async def _fetch_shopping(self, client: httpx.AsyncClient, search_q: str, num: int = 30) -> list[dict[str, Any]]:
         last_exc: Exception | None = None
         for _ in range(2):
             try:
                 resp = await client.post(
                     _SERPER_SHOPPING_URL,
                     headers={"X-API-KEY": self.api_key, "Content-Type": "application/json"},
-                    json={"q": search_q, "gl": "in", "hl": "en"},
+                    json={"q": search_q, "gl": "in", "hl": "en", "num": num},
                 )
                 resp.raise_for_status()
                 return list(resp.json().get("shopping", []))
@@ -485,6 +490,7 @@ class SerperShoppingProvider(MarketplaceProvider):
         selected_sites: list[str],
         site_map: dict[str, MarketplaceInfo],
         search_phrase: str = "",
+        num: int = 30,
     ) -> ProviderResult:
         if not self.api_key:
             return ProviderResult(matched_title=query.name, offers=[], warnings=[], source_name="live_api")
@@ -496,7 +502,7 @@ class SerperShoppingProvider(MarketplaceProvider):
         owns_client = self.http_client is None
         client = self.http_client or httpx.AsyncClient(timeout=12.0)
         try:
-            results = await self._fetch_shopping(client, search_q)
+            results = await self._fetch_shopping(client, search_q, num=num)
             offers, suggested_sites = _collect_serper_offers(
                 results, query, selected_set, site_map, category_group=category_group
             )
@@ -512,9 +518,22 @@ class SerperShoppingProvider(MarketplaceProvider):
                 broad_offers, broad_suggested = _collect_serper_offers(
                     broad_results, query, selected_set, site_map, category_group=category_group
                 )
-                seen_existing = {(o.site_id, normalize_text(o.product_title), float(o.listed_price)) for o in offers}
+                seen_existing = {
+                    (
+                        o.site_id,
+                        normalize_text(o.product_title),
+                        float(o.listed_price),
+                        (o.product_url or o.dealer_name or "").strip().lower(),
+                    )
+                    for o in offers
+                }
                 for bo in broad_offers:
-                    dk = (bo.site_id, normalize_text(bo.product_title), float(bo.listed_price))
+                    dk = (
+                        bo.site_id,
+                        normalize_text(bo.product_title),
+                        float(bo.listed_price),
+                        (bo.product_url or bo.dealer_name or "").strip().lower(),
+                    )
                     if dk not in seen_existing:
                         seen_existing.add(dk)
                         offers.append(bo)

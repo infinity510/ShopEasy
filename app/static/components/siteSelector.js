@@ -182,8 +182,8 @@ export function renderSitesPage(container, state, handlers) {
       ${
         isComparing
           ? renderSearchLoadingBanner(
-              "Opening virtual browsers across selected stores...",
-              "Loading live product pages, bank discounts, delivery fees & specifications for your PIN code"
+              "Comparing prices across selected stores...",
+              "Finding latest store prices, discounts, delivery fees & product details for your area"
             )
           : ""
       }

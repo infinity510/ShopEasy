@@ -3,84 +3,22 @@ import {
   formatEta,
   formatMoney,
   formatShippingShort,
+  renderOfferThumb,
   renderPriceSourceBadge,
   renderSiteMonogram,
-  renderSpecsGrid,
 } from "../utils.js";
 
-function _renderBrowserScanBar(statuses, sites) {
-  if (!Array.isArray(statuses) || !statuses.length) return "";
-  const liveCount = statuses.filter(
-    (s) => s.status === "live_pdp_verified" || s.status === "live_search" || s.status === "live_feed"
-  ).length;
-  const blockedCount = statuses.filter((s) => s.status === "blocked").length;
-
-  const chipsHtml = statuses
-    .map((st) => {
-      const isLive =
-        st.status === "live_pdp_verified" || st.status === "live_search" || st.status === "live_feed";
-      const isBlocked = st.status === "blocked";
-      let statusTag = "Ref";
-      if (st.status === "live_pdp_verified") {
-        statusTag = st.specs_count > 0 ? `Live + ${st.specs_count} Specs` : "Live Page + Fees";
-      } else if (st.status === "live_search") {
-        statusTag = "Live Search";
-      } else if (st.status === "live_feed") {
-        statusTag = "Live Feed";
-      } else if (isBlocked) {
-        statusTag = "Store Gate";
-      }
-      const cls = isLive ? "is-live" : isBlocked ? "is-blocked" : "";
-      const inner = `${renderSiteMonogram(st.site_id, st.site_name, sites, true)}<span>${escapeHtml(
-        st.site_name
-      )}</span><span class="muted">· ${escapeHtml(statusTag)}</span>`;
-      if (st.url) {
-        return `<a class="browser-status-chip ${cls}" href="${escapeHtml(
-          st.url
-        )}" target="_blank" rel="noopener" title="${escapeHtml(st.note)}">${inner}</a>`;
-      }
-      return `<span class="browser-status-chip ${cls}" title="${escapeHtml(st.note)}">${inner}</span>`;
-    })
-    .join("");
-
-  return `
-    <div class="browser-scan-bar">
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-        <span class="small" style="font-weight:700;">
-          🌐 Virtual Browser &amp; Live Store Scan (${liveCount} live${
-            blockedCount ? ` · ${blockedCount} anti-bot protected` : ""
-          })
-        </span>
-        <span class="small muted">Tap any store chip to open its live store page directly</span>
-      </div>
-      <div class="browser-scan-pills">${chipsHtml}</div>
-    </div>
-  `;
-}
-
-function _renderProductSpecsOverview(productComp) {
-  const offers = productComp.offers || [];
-  const donor =
-    [productComp.best_overall, ...offers].find(
-      (item) => item && item.offer && Array.isArray(item.offer.key_specs) && item.offer.key_specs.length > 0
-    ) || null;
-  if (!donor) return "";
-  const specs = donor.offer.key_specs.slice(0, 6);
-  return `
-    <div class="panel" style="padding:12px 16px;margin-top:12px;">
-      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;">
-        <strong style="font-size:13.5px;">Key Product Specifications</strong>
-        <span class="small muted">Extracted from ${escapeHtml(donor.offer.site_name)}</span>
-      </div>
-      ${renderSpecsGrid(specs)}
-    </div>
-  `;
+function _isRedundantDealer(siteName, dealerName) {
+  const s = (siteName || "").trim().toLowerCase().replace(/[^a-z0-9]/g, "");
+  const d = (dealerName || "").trim().toLowerCase().replace(/[^a-z0-9]/g, "");
+  return !d || d === s || d.includes(s) || s.includes(d) || /\.(in|com)$/.test((dealerName || "").trim().toLowerCase());
 }
 
 function _podiumCard(slotLabel, cardClass, pillClass, scored, currency, sites, qty) {
   if (!scored) return "";
   const o = scored.offer;
   const eta = scored.location_adjusted_delivery_days ?? o.delivery_days;
+  const showDealer = !_isRedundantDealer(o.site_name, o.dealer_name);
   return `
     <div class="podium-card ${cardClass}" data-open-offer="${escapeHtml(
     o.id
@@ -88,41 +26,35 @@ function _podiumCard(slotLabel, cardClass, pillClass, scored, currency, sites, q
       <div>
         <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
           <span class="pill ${pillClass}">${escapeHtml(slotLabel)}</span>
-          <div style="display:flex;align-items:center;gap:5px;">
-            ${renderPriceSourceBadge(o)}
-            <span class="pill pill-neutral mono" title="Combined score across price, customer reviews &amp; delivery speed">Score ${scored.total_score.toFixed(0)}/100</span>
-          </div>
+          ${renderPriceSourceBadge(o)}
         </div>
 
         <div style="display:flex;align-items:center;gap:10px;margin-top:10px;">
+          ${renderOfferThumb(o)}
           ${renderSiteMonogram(o.site_id, o.site_name, sites, true)}
           <div style="min-width:0;">
-            <div style="font-weight:800;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
+            <div style="font-weight:800;font-size:14.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
               ${escapeHtml(o.site_name)}
             </div>
-            <div class="small muted" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
-              ${escapeHtml(o.dealer_name)}
-            </div>
+            ${
+              showDealer
+                ? `<div class="small muted" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
+                    ${escapeHtml(o.dealer_name)}
+                  </div>`
+                : ""
+            }
           </div>
         </div>
 
-        <div class="small muted" style="margin-top:7px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
+        <div class="small" style="margin-top:8px;font-weight:600;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;">
           ${escapeHtml(o.product_title)}
         </div>
         ${
-          scored.stock_alert || (scored.preference_matches && scored.preference_matches.length)
-            ? `<div style="margin-top:5px;display:flex;gap:4px;flex-wrap:wrap;">
-                ${
-                  scored.stock_alert
-                    ? `<span class="pill ${
-                        scored.stock_alert === "Out of stock" ? "pill-danger" : "pill-warning"
-                      }">${escapeHtml(scored.stock_alert)}</span>`
-                    : ""
-                }
-                ${(scored.preference_matches || [])
-                  .slice(0, 2)
-                  .map((m) => `<span class="pill pill-info">${escapeHtml(m)}</span>`)
-                  .join("")}
+          scored.stock_alert
+            ? `<div style="margin-top:5px;">
+                <span class="pill ${
+                  scored.stock_alert === "Out of stock" ? "pill-danger" : "pill-warning"
+                }">${escapeHtml(scored.stock_alert)}</span>
               </div>`
             : ""
         }
@@ -130,7 +62,7 @@ function _podiumCard(slotLabel, cardClass, pillClass, scored, currency, sites, q
 
       <div style="display:flex;justify-content:space-between;align-items:flex-end;gap:10px;padding-top:10px;border-top:1px solid var(--border);">
         <div>
-          <div class="mono" style="font-size:21px;font-weight:800;line-height:1;">
+          <div class="mono" style="font-size:22px;font-weight:800;line-height:1;">
             ${o.source_mode === "demo" ? "~" : ""}${formatMoney(scored.effective_unit_cost, currency)}
           </div>
           ${
@@ -147,30 +79,20 @@ function _podiumCard(slotLabel, cardClass, pillClass, scored, currency, sites, q
                 : "✕ Unavailable"
             }
           </div>
-          ${
-            o.warranty_months > 0 || (o.key_specs && o.key_specs.length)
-              ? `<div class="small muted" style="margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:210px;">
-                  ${escapeHtml(
-                    o.key_specs && o.key_specs.length
-                      ? o.key_specs[0]
-                      : `${o.warranty_months}m warranty · ${o.return_days}d return`
-                  )}
-                </div>`
-              : ""
-          }
         </div>
         <div style="text-align:right;">
-          <div class="small">
-            <strong>${o.product_rating.toFixed(1)}★</strong>
-            <span class="muted">(${o.product_review_count.toLocaleString()})</span>
-          </div>
+          ${
+            o.product_rating > 0
+              ? `<div class="small"><strong>${o.product_rating.toFixed(1)}★</strong></div>`
+              : ""
+          }
           <div class="small" style="color:var(--primary);font-weight:700;margin-top:3px;">
             ${
               o.bank_discount > 0
-                ? `−${formatMoney(o.bank_discount, currency)} offer · Details →`
+                ? `−${formatMoney(o.bank_discount, currency)} offer · View →`
                 : qty > 1
-                ? `${formatMoney(scored.effective_total_cost, currency)} total · Details →`
-                : "Discounts & Details →"
+                ? `${formatMoney(scored.effective_total_cost, currency)} total · View →`
+                : "View Details →"
             }
           </div>
         </div>
@@ -186,9 +108,14 @@ export function renderWinnerSummary(productComp, currency, sites = []) {
   const cheap = productComp.lowest_cost;
   const trust = productComp.highest_trusted;
 
+  const visibleWarnings = (productComp.warnings || []).filter((w) => {
+    const low = String(w || "").toLowerCase();
+    return !low.includes("blocked automated lookup") && !low.includes("automated lookup");
+  });
+
   const warningsHtml =
-    productComp.warnings && productComp.warnings.length
-      ? productComp.warnings
+    visibleWarnings.length
+      ? visibleWarnings
           .map((w) => {
             const low = w.toLowerCase();
             const isInfo =
@@ -343,31 +270,6 @@ export function renderWinnerSummary(productComp, currency, sites = []) {
     cards.push({ label: thirdLabel, cls: "trusted", pill: "pill-accent", scored: third });
   }
 
-  const ai = productComp.ai_decision;
-  const aiBannerHtml =
-    ai && ai.headline
-      ? `
-      ${intentSwitchHtml}
-      <div class="ai-choice-banner" style="margin-bottom:12px;">
-        <div style="min-width:0;flex:1 1 320px;">
-          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-            <span class="pill pill-info">✨ ShopEasy AI Choice</span>
-            <strong style="font-size:14px;">${escapeHtml(ai.headline)}</strong>
-          </div>
-          <div class="small" style="margin-top:4px;">${escapeHtml(ai.reasoning)}</div>
-          ${ai.backup_tip ? `<div class="small muted" style="margin-top:2px;">${escapeHtml(ai.backup_tip)}</div>` : ""}
-        </div>
-        ${
-          ai.chosen_offer_id
-            ? `<button class="btn btn-primary btn-sm ai-pick-open-btn" type="button" data-open-offer="${escapeHtml(
-                ai.chosen_offer_id
-              )}">View AI Pick &amp; Discounts →</button>`
-            : ""
-        }
-      </div>
-    `
-      : "";
-
   const hasAnyEstimates = eligible.some((o) => o.offer.source_mode === "demo");
 
   return `
@@ -375,26 +277,24 @@ export function renderWinnerSummary(productComp, currency, sites = []) {
       <div style="display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
         <div>
           <h3 style="margin:0;font-size:18px;">${escapeHtml(productComp.matched_catalog_name)}</h3>
-          <span class="small muted">
-            Tap any deal card or row to view full discounts &amp; store link${
-              hasAnyEstimates ? " · ~Est. = reference catalog estimate (verify live PIN price on store)" : ""
-            }
-          </span>
+        <span class="small muted">
+          Click any option for discounts, offers &amp; full details${
+            hasAnyEstimates ? " · ~Est. = approximate price" : ""
+          }
+        </span>
         </div>
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
           ${showAllWeightsBtnHtml}
-          <span class="small muted">${productComp.eligible_offers} eligible of ${productComp.total_offers} sellers</span>
+          <span class="small muted">${productComp.eligible_offers} options</span>
         </div>
       </div>
       ${warningsHtml}
-      ${_renderBrowserScanBar(productComp.browser_store_statuses, sites)}
-      ${aiBannerHtml}
+      ${intentSwitchHtml}
       <div class="podium-grid">
         ${cards
           .map((c) => _podiumCard(c.label, c.cls, c.pill, c.scored, currency, sites, qty))
           .join("")}
       </div>
-      ${_renderProductSpecsOverview(productComp)}
     </div>
   `;
 }

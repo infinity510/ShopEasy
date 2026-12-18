@@ -1,4 +1,4 @@
-import { escapeHtml, formatEta, formatMoney, renderSiteMonogram, renderSpecsGrid } from "../utils.js";
+import { escapeHtml, formatEta, formatMoney, renderOfferThumb, renderSiteMonogram, renderSpecsGrid, safeHttpUrl } from "../utils.js";
 
 export function renderDealDetailsPage(container, state, handlers) {
   const { comparison, activeProductIdx, selectedOfferId, currency, weights, pinnedOfferIds, sites, verifyingOfferId } = state;
@@ -35,26 +35,26 @@ export function renderDealDetailsPage(container, state, handlers) {
       ? o.price_source_label === "Live Store Page"
         ? {
             pill: "pill-success",
-            label: "Live Website DOM",
-            hint: `Dynamically loaded from ${o.site_name}'s public webpage via ShopEasy's inner Chromium engine.`,
+            label: "Live Store Price",
+            hint: `Checked live directly on ${o.site_name} today.`,
           }
         : o.price_source_label === "Store Index Quote"
         ? {
             pill: "pill-success",
-            label: "Store Index Quote",
-            hint: "Indexed from store product page — live dark-store stock & checkout PIN fees may differ slightly.",
+            label: "Store Listing",
+            hint: `Listed on ${o.site_name} — check the store link for local PIN fees.`,
           }
         : {
             pill: "pill-success",
-            label: o.price_source_label || "Live Store Quote",
-            hint: `Price reported by ${o.site_name} via Google Shopping merchant feed — hyper-local dark-store prices & flash drops change dynamically on ${o.site_name}. Tap Verify Live Price or Open Product above to check checkout price.`,
+            label: "Live Store Quote",
+            hint: `Reported by ${o.site_name} — prices & flash offers can change slightly on ${o.site_name} at checkout. Tap Check Latest Price or Open Product above to confirm.`,
           }
       : o.source_mode === "manual" || o.source_mode === "url_metadata"
-      ? { pill: "pill-info", label: o.price_source_label || "Verified User Link", hint: "Quote extracted from your saved link or entry." }
+      ? { pill: "pill-info", label: o.price_source_label || "Verified User Link", hint: "Extracted from your saved link or entry." }
       : {
           pill: "pill-neutral",
-          label: o.price_source_label || "Catalog Estimate",
-          hint: `Reference catalog price — ${o.site_name} did not expose a live price via search index. Click Verify Live Price or the store button above to check live pricing.`,
+          label: o.price_source_label || "Approx. Price",
+          hint: `Estimated reference price — click Check Latest Price or the store button above to view today's price on ${o.site_name}.`,
         };
 
   const altSellers = (productComp.offers || [])
@@ -74,29 +74,31 @@ export function renderDealDetailsPage(container, state, handlers) {
             class="btn btn-secondary btn-sm"
             type="button"
             ${isVerifying ? "disabled" : ""}
-            title="Load live store webpage via ShopEasy's inner Chromium engine to verify price & stock"
+            title="Check the latest live price, offers &amp; stock on the store"
           >
-            ${isVerifying ? "Loading Live Site..." : "↻ Verify Live Price"}
+            ${isVerifying ? "Checking Latest Price..." : "↻ Check Latest Price"}
           </button>
           <button id="btn-detail-pin" class="btn btn-sm ${isPinned ? "btn-primary" : "btn-secondary"}" type="button">
             ${isPinned ? "✓ Pinned to Compare" : "+ Pin to Compare"}
           </button>
-          ${
-            o.product_url
+          ${(() => {
+            const safeUrl = safeHttpUrl(o.product_url);
+            return safeUrl
               ? `<a class="btn btn-primary btn-sm" href="${escapeHtml(
-                  o.product_url
+                  safeUrl
                 )}" target="_blank" rel="noopener">${
                   o.is_direct_product_url
                     ? `Open Product on ${escapeHtml(o.site_name)} ↗`
                     : `Search on ${escapeHtml(o.site_name)} ↗`
                 }</a>`
-              : ""
-          }
+              : "";
+          })()}
         </div>
       </div>
 
       <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:14px;flex-wrap:wrap;padding-bottom:14px;border-bottom:1px solid var(--border);">
         <div style="display:flex;align-items:flex-start;gap:12px;min-width:0;flex:1 1 320px;">
+          ${renderOfferThumb(o, true)}
           ${renderSiteMonogram(o.site_id, o.site_name, sites)}
           <div style="min-width:0;">
             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:4px;">
@@ -380,7 +382,6 @@ export function renderDealDetailsPage(container, state, handlers) {
                 ? " Button opens the product page directly."
                 : " Button opens store search for this item."
             }
-            ${o.notes ? ` <span class="muted">(${escapeHtml(o.notes)})</span>` : ""}
           </div>
 
           ${
@@ -402,12 +403,12 @@ export function renderDealDetailsPage(container, state, handlers) {
 
       <div class="panel" style="padding:16px 18px;">
         <div class="panel-header" style="margin-bottom:6px;">
-          <h3 class="panel-title">Product Specifications &amp; Highlights</h3>
+          <h3 class="panel-title">Product Details &amp; Key Features</h3>
           <span class="small muted">
             ${
               o.key_specs && o.key_specs.length
-                ? `${o.key_specs.length} attribute(s) from ${escapeHtml(o.site_name)}`
-                : "Detailed specs not listed on this feed item"
+                ? `${o.key_specs.length} details from ${escapeHtml(o.site_name)}`
+                : "More details available on store"
             }
           </span>
         </div>
@@ -415,9 +416,7 @@ export function renderDealDetailsPage(container, state, handlers) {
           o.key_specs && o.key_specs.length
             ? renderSpecsGrid(o.key_specs)
             : `<div class="small muted">
-                Click <strong>↻ Verify Live Price</strong> at the top to open ${escapeHtml(
-                  o.site_name
-                )}'s product page in ShopEasy's virtual browser and pull specifications, latest bank offers &amp; delivery fees.
+                Click <strong>↻ Check Latest Price</strong> above to load full product details, bank offers &amp; delivery fees.
               </div>`
         }
       </div>
