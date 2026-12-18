@@ -1,3 +1,5 @@
+import { getSiteLogoSvg } from "./components/siteLogos.js";
+
 export function escapeHtml(value) {
   const str = value == null ? "" : String(value);
   return str
@@ -8,10 +10,9 @@ export function escapeHtml(value) {
     .replace(/'/g, "&#39;");
 }
 
-export function formatMoney(amount, currency = "INR") {
+export function formatMoney(amount) {
   if (amount == null || Number.isNaN(Number(amount))) return "—";
-  const symbol = currency === "USD" ? "$" : currency === "EUR" ? "€" : "₹";
-  return `${symbol}${Number(amount).toLocaleString("en-IN", {
+  return `₹${Number(amount).toLocaleString("en-IN", {
     maximumFractionDigits: 0,
   })}`;
 }
@@ -59,19 +60,37 @@ const SITE_ABBR = {
   myntra: "My",
   ajio: "Aj",
   nykaa: "Ny",
+  milkbasket: "MB",
+  dmart_ready: "DM",
+  country_delight: "CD",
+  purplle: "Pu",
+  firstcry: "FC",
 };
 
 export function renderSiteMonogram(siteId, siteName, sites = [], small = false) {
+  const logoSvg = getSiteLogoSvg(siteId);
+  const label = siteName || siteId || "Store";
+  if (logoSvg) {
+    return `<div class="store-monogram store-logo ${small ? "sm" : ""}" title="${escapeHtml(
+      label
+    )}" aria-hidden="true">${logoSvg}</div>`;
+  }
   const siteObj = (sites || []).find((s) => s.id === siteId);
   const bg = (siteObj && siteObj.color) || "#475569";
   let abbr = SITE_ABBR[siteId];
   if (!abbr) {
-    const words = String(siteName || siteId || "?").trim().split(/\s+/);
+    const words = String(label).trim().split(/\s+/);
     abbr = words.length > 1 ? (words[0][0] + words[1][0]).toUpperCase() : words[0].slice(0, 2).toUpperCase();
   }
+  const rawDomain = (siteObj && siteObj.domain ? String(siteObj.domain) : "").replace(/^https?:\/\//i, "").split("/")[0];
+  const faviconImg = rawDomain
+    ? `<img class="store-logo-img" src="https://www.google.com/s2/favicons?domain=${encodeURIComponent(
+        rawDomain
+      )}&sz=64" alt="" loading="lazy" onerror="this.remove()" />`
+    : "";
   return `<div class="store-monogram ${small ? "sm" : ""}" style="background:${escapeHtml(
     bg
-  )}" aria-hidden="true">${escapeHtml(abbr)}</div>`;
+  )}" title="${escapeHtml(label)}" aria-hidden="true"><span>${escapeHtml(abbr)}</span>${faviconImg}</div>`;
 }
 
 export function showToast(message, variant = "info") {

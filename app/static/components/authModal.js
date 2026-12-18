@@ -18,7 +18,7 @@ export function renderAuthHeader(container, state, handlers) {
     container.innerHTML = `
       ${
         guestTotal > 0
-          ? `<button id="btn-import-guest" class="btn btn-secondary btn-sm" type="button" title="Move local guest lists and custom quotes into your Google account">
+          ? `<button id="btn-import-guest" class="btn btn-secondary btn-sm" type="button" title="Move local guest lists and PIN into your Google account">
               Import Guest Data (${guestTotal})
             </button>`
           : ""
@@ -72,7 +72,7 @@ export function openGoogleAuthModal(modalRoot, state, handlers) {
             <div>
               <h2 class="modal-title">Sign in with Google</h2>
               <p class="small muted" style="margin:2px 0 0;">
-                Sync your saved shopping lists, PIN code, and custom quotes to your Google account.
+                Sync your saved shopping lists and PIN code to your Google account.
               </p>
             </div>
           </div>
@@ -90,7 +90,7 @@ export function openGoogleAuthModal(modalRoot, state, handlers) {
             : `
           <div class="alert alert-info">
             <strong>Google Sign-In is currently unavailable on this site.</strong>
-            Your saved lists, PIN code, and custom quotes are automatically stored in this browser without needing an account.
+            Your saved lists and PIN code are automatically stored in this browser without needing an account.
           </div>
         `
         }

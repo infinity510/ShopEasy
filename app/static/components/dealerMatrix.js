@@ -12,6 +12,12 @@ export function renderDealerMatrix(container, productComp, state, handlers) {
   } = state;
   const pinnedSet = new Set(pinnedOfferIds);
 
+  const directLinks = productComp.direct_store_links || [];
+  if ((productComp.total_offers || 0) === 0 && directLinks.length > 0) {
+    container.innerHTML = "";
+    return;
+  }
+
   let rows = [...productComp.offers];
   if (tableSiteFilter !== "all") {
     rows = rows.filter((r) => r.offer.site_id === tableSiteFilter);
@@ -31,47 +37,41 @@ export function renderDealerMatrix(container, productComp, state, handlers) {
   });
 
   const filteredCount = productComp.offers.filter((o) => o.filtered_out).length;
-  const sitesWithOffers = productComp.site_summaries.filter((s) => s.offer_count > 0);
+  const activeSiteSummary =
+    tableSiteFilter !== "all"
+      ? productComp.site_summaries.find((s) => s.site_id === tableSiteFilter)
+      : null;
 
-  const siteFilterChips = [
-    `<button class="chip-btn" style="${
-      tableSiteFilter === "all" ? "border-color:var(--primary);color:var(--primary);" : ""
-    }" data-chip-site="all" type="button">All Stores (${productComp.eligible_offers})</button>`,
-    ...sitesWithOffers.map(
-      (s) => `
-      <button class="chip-btn" style="${
-        tableSiteFilter === s.site_id ? "border-color:var(--primary);color:var(--primary);" : ""
-      }" data-chip-site="${escapeHtml(s.site_id)}" type="button">
-        ${escapeHtml(s.site_name)} (${s.offer_count})
-      </button>
-    `
-    ),
-  ].join("");
+  const dealControlsRightHtml = `
+    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+      ${
+        activeSiteSummary
+          ? `<button class="chip-btn" style="border-color:var(--primary);color:var(--primary);" data-chip-site="all" type="button">
+              ${escapeHtml(activeSiteSummary.site_name)} only · Clear ✕
+            </button>`
+          : ""
+      }
+      ${
+        filteredCount > 0
+          ? `
+        <label class="toggle-row" style="gap:6px;">
+          <input id="chk-show-filtered" type="checkbox" ${showFilteredOffers ? "checked" : ""} />
+          <span>Show excluded (${filteredCount})</span>
+        </label>
+      `
+          : ""
+      }
+      <select id="dealer-sort-select" class="select" style="width:auto;padding:6px 10px;font-size:12px;">
+        <option value="rank" ${tableSort === "rank" ? "selected" : ""}>Sort: Best Overall</option>
+        <option value="cost_asc" ${tableSort === "cost_asc" ? "selected" : ""}>Sort: Lowest Cost</option>
+        <option value="product_rating" ${tableSort === "product_rating" ? "selected" : ""}>Sort: Product Rating</option>
+        <option value="dealer_rating" ${tableSort === "dealer_rating" ? "selected" : ""}>Sort: Seller Rating</option>
+        <option value="delivery" ${tableSort === "delivery" ? "selected" : ""}>Sort: Fastest Delivery</option>
+      </select>
+    </div>
+  `;
 
   const dealStripsHtml = `
-    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
-      <div class="sample-baskets">${siteFilterChips}</div>
-      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
-        ${
-          filteredCount > 0
-            ? `
-          <label class="toggle-row" style="gap:6px;">
-            <input id="chk-show-filtered" type="checkbox" ${showFilteredOffers ? "checked" : ""} />
-            <span>Show excluded (${filteredCount})</span>
-          </label>
-        `
-            : ""
-        }
-        <select id="dealer-sort-select" class="select" style="width:auto;padding:6px 10px;font-size:12px;">
-          <option value="rank" ${tableSort === "rank" ? "selected" : ""}>Sort: Best Overall</option>
-          <option value="cost_asc" ${tableSort === "cost_asc" ? "selected" : ""}>Sort: Lowest Cost</option>
-          <option value="product_rating" ${tableSort === "product_rating" ? "selected" : ""}>Sort: Product Rating</option>
-          <option value="dealer_rating" ${tableSort === "dealer_rating" ? "selected" : ""}>Sort: Seller Rating</option>
-          <option value="delivery" ${tableSort === "delivery" ? "selected" : ""}>Sort: Fastest Delivery</option>
-        </select>
-      </div>
-    </div>
-
     <div class="deal-strip-list">
       ${
         rows.length
@@ -97,6 +97,23 @@ export function renderDealerMatrix(container, productComp, state, handlers) {
                       <span class="small muted">· ${escapeHtml(o.dealer_name)}</span>
                       <span class="pill pill-neutral">${escapeHtml(o.fulfillment_badge)}</span>
                       ${
+                        item.stock_alert && !item.filtered_out
+                          ? `<span class="pill pill-warning">${escapeHtml(item.stock_alert)}</span>`
+                          : ""
+                      }
+                      ${
+                        o.source_mode === "live_api"
+                          ? `<span class="pill pill-success">${o.price_source_label === "Store Index Quote" ? "Index" : "Live"}</span>`
+                          : o.source_mode === "manual" || o.source_mode === "url_metadata"
+                          ? `<span class="pill pill-info">Verified</span>`
+                          : `<span class="pill pill-warning" title="Reference estimate — open store to check live PIN price">~Est.</span>`
+                      }
+                      ${
+                        item.preference_matches && item.preference_matches.length
+                          ? `<span class="pill pill-info">${escapeHtml(item.preference_matches[0])}</span>`
+                          : ""
+                      }
+                      ${
                         item.filtered_out
                           ? `<span class="pill pill-danger">${escapeHtml(item.filter_reason)}</span>`
                           : ""
@@ -119,34 +136,49 @@ export function renderDealerMatrix(container, productComp, state, handlers) {
                     </div>
                   </div>
 
-                  <div style="text-align:right;min-width:96px;">
+                  <div style="text-align:right;min-width:104px;">
                     <div class="mono" style="font-size:16px;font-weight:800;line-height:1.1;">
-                      ${formatMoney(item.effective_unit_cost, currency)}
+                      ${o.source_mode === "demo" ? "~" : ""}${formatMoney(item.effective_unit_cost, currency)}
                     </div>
                     <div class="small" style="color:${o.bank_discount > 0 ? "var(--success)" : "var(--text-subtle)"};">
                       ${
-                        o.bank_discount > 0
+                        item.unit_price_label
+                          ? `${escapeHtml(item.unit_price_label)}${o.bank_discount > 0 ? ` · −₹${o.bank_discount}` : ""}`
+                          : o.bank_discount > 0
                           ? `−${formatMoney(o.bank_discount, currency)} bank`
                           : `${item.savings_pct_vs_mrp}% off MRP`
                       }
                     </div>
                   </div>
 
-                  <div class="deal-strip-right">
-                    <button class="btn btn-sm ${
-                      isPinned ? "btn-primary" : "btn-secondary"
-                    } btn-pin-offer" type="button" data-offer-id="${escapeHtml(o.id)}">
-                      ${isPinned ? "Pinned" : "Pin"}
-                    </button>
-                    ${
-                      o.source_mode === "manual"
-                        ? `<button class="btn btn-danger-ghost btn-del-manual" type="button" data-offer-id="${escapeHtml(
-                            o.id
-                          )}" title="Remove quote">✕</button>`
-                        : ""
-                    }
-                    <span class="small" style="color:var(--primary);font-weight:700;">Details →</span>
-                  </div>
+                    <div class="deal-strip-right">
+                      ${
+                        o.product_url
+                          ? `<a class="btn btn-sm ${
+                              o.is_direct_product_url ? "btn-primary" : "btn-secondary"
+                            } btn-ext-offer" href="${escapeHtml(
+                              o.product_url
+                            )}" target="_blank" rel="noopener" title="${
+                              o.is_direct_product_url
+                                ? `Open product page directly on ${escapeHtml(o.site_name)}`
+                                : `Search this item on ${escapeHtml(o.site_name)}`
+                            }">${o.is_direct_product_url ? "Open ↗" : "Search ↗"}</a>`
+                          : ""
+                      }
+                      <button class="btn btn-sm ${
+                        isPinned ? "btn-primary" : "btn-secondary"
+                      } btn-pin-offer" type="button" data-offer-id="${escapeHtml(o.id)}">
+                        ${isPinned ? "Pinned" : "Pin"}
+                      </button>
+                      ${
+                        o.source_mode === "manual"
+                          ? `<button class="btn btn-danger-ghost btn-del-manual" type="button" data-offer-id="${escapeHtml(
+                              o.id
+                            )}" title="Remove quote">✕</button>`
+                          : ""
+                      }
+                      <span class="small" style="color:var(--primary);font-weight:700;">Details →</span>
+                    </div>
                 </div>
               </div>
             `;
@@ -167,7 +199,10 @@ export function renderDealerMatrix(container, productComp, state, handlers) {
             site.site_id
           )}">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
-              <strong>${escapeHtml(site.site_name)}</strong>
+              <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+                ${renderSiteMonogram(site.site_id, site.site_name, sites, true)}
+                <strong>${escapeHtml(site.site_name)}</strong>
+              </div>
               ${
                 site.is_best_site
                   ? `<span class="pill pill-success">Top Site</span>`
@@ -206,11 +241,11 @@ export function renderDealerMatrix(container, productComp, state, handlers) {
             Compare Websites (${productComp.site_summaries.length})
           </button>
         </div>
-        <span class="small muted">${
+        ${
           matrixViewTab === "sites"
-            ? "Click any store card to filter its sellers"
-            : "Click any row for full discounts &amp; details · Pin 2–4 to compare"
-        }</span>
+            ? `<span class="small muted">Click any store card to filter its sellers</span>`
+            : dealControlsRightHtml
+        }
       </div>
 
       ${matrixViewTab === "sites" ? sitesGridHtml : dealStripsHtml}
@@ -240,6 +275,10 @@ export function renderDealerMatrix(container, productComp, state, handlers) {
   if (chkFiltered) {
     chkFiltered.addEventListener("change", (e) => handlers.onToggleShowFiltered(e.target.checked));
   }
+
+  container.querySelectorAll(".btn-ext-offer").forEach((link) => {
+    link.addEventListener("click", (e) => e.stopPropagation());
+  });
 
   container.querySelectorAll(".btn-pin-offer").forEach((btn) => {
     btn.addEventListener("click", (e) => {

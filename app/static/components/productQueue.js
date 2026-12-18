@@ -1,4 +1,19 @@
-import { apiFetch, escapeHtml } from "../utils.js";
+import { apiFetch, escapeHtml, renderSiteMonogram } from "../utils.js";
+
+const PREVIEW_STORE_IDS = [
+  "flipkart",
+  "amazon_in",
+  "blinkit",
+  "zepto",
+  "bigbasket",
+  "milkbasket",
+  "dmart_ready",
+  "jiomart",
+  "myntra",
+  "ajio",
+  "nykaa",
+  "croma",
+];
 
 export function formatLocationStatus(location, meta) {
   if (meta && meta.label && (location?.pincode || location?.city)) {
@@ -16,140 +31,180 @@ export function formatLocationStatus(location, meta) {
   return "All India";
 }
 
-export function formatLocationHelper(location, meta) {
+export function formatLocationHelper(location, meta, preferences = {}) {
+  const savedLoc = preferences?.location || {};
+  const savedLabel =
+    savedLoc.city && savedLoc.pincode
+      ? `${savedLoc.city} (${savedLoc.pincode})`
+      : savedLoc.pincode || savedLoc.city || "";
   if (!(location?.pincode || location?.city)) {
-    return "Optional — detect or type a 6-digit PIN code to check delivery & ETA (blank searches All India).";
+    return savedLabel
+      ? `Saved Preference (${savedLabel}) will be used automatically unless you enter another PIN/city.`
+      : "Enter a 6-digit PIN code or Indian city name (blank searches All India).";
+  }
+  if (meta?.corrected_from) {
+    return `Matched closest city for "${meta.corrected_from}" → checking stores & delivery ETA.`;
   }
   if (meta?.source === "gps") {
     return "Detected from your device GPS location.";
   }
   if (meta?.source === "ip") {
-    return "Auto-detected from network location. Click Detect Location for GPS accuracy or edit PIN.";
+    return "Auto-detected from network location. Click Detect Location for GPS accuracy or edit PIN/city.";
   }
-  return "Checks dealer deliverability, quick-commerce availability & ETA for this PIN code.";
+  if (meta?.source === "saved") {
+    return "Using your saved default location from Shopping Preferences.";
+  }
+  return "Checks store deliverability, quick-commerce availability & ETA for this location.";
 }
 
 export function renderSearchPage(container, state, handlers) {
-  const { products, location, locationMeta, isDetectingLocation, sampleBaskets, isComparing } = state;
+  const {
+    products,
+    location,
+    locationMeta,
+    locationInputDraft,
+    preferences,
+    isDetectingLocation,
+    isComparing,
+    sites = [],
+  } = state;
   const hasLoc = Boolean(location?.city || location?.pincode);
+  const inputDisplayValue =
+    locationInputDraft != null && locationInputDraft !== ""
+      ? locationInputDraft
+      : location?.pincode || location?.city || "";
+  const siteById = new Map((sites || []).map((s) => [s.id, s]));
+  const previewStores = PREVIEW_STORE_IDS.map((id) => siteById.get(id)).filter(Boolean);
 
   container.innerHTML = `
-    <div class="center-card">
-      <h2 class="hero-title">What would you like to buy?</h2>
-      <p class="hero-subtitle">
-        Enter one or more products and your delivery PIN code to compare websites, dealers, reviews, and landed cost.
-      </p>
+    <div class="search-hero-wrap">
+      <div class="search-hero-head">
+        <span class="pill pill-info hero-eyebrow">🇮🇳 Compare India’s Top 21 Shopping Apps</span>
+        <h2 class="search-hero-title">Find the Lowest Price &amp; Best Seller Near You</h2>
+        <p class="search-hero-subtitle">
+          Check prices, bank discounts, customer reviews, and real delivery speed at your PIN code — all in one simple view.
+        </p>
+      </div>
 
-      <div class="step-block">
-        <div class="step-block-label">
-          <span>Product(s)</span>
-          ${
-            products.length
-              ? `<button id="btn-save-current-list" class="btn btn-ghost btn-sm" type="button">Save List</button>`
-              : ""
-          }
-        </div>
-
-        <form id="add-product-form" class="search-row" autocomplete="off">
-          <div class="autocomplete-wrap">
-            <input id="prod-name-input" class="input" type="text" placeholder="Search product (e.g. rice, tshirt, shoes, iphone, laptop)..." />
-            <div id="prod-suggestions" class="suggestions-menu" hidden></div>
+      <div class="center-card search-stage-card">
+        <div class="search-field-card">
+          <div class="step-block-label">
+            <span>What do you want to buy?</span>
+            ${
+              products.length
+                ? `<span style="display:inline-flex;gap:6px;align-items:center;">
+                    <button id="btn-save-current-list" class="btn btn-ghost btn-sm" type="button">Save List</button>
+                    <button id="btn-clear-products" class="btn btn-ghost btn-sm" type="button" title="Clear all products">Clear All</button>
+                  </span>`
+                : `<span class="small muted" style="font-weight:500;">Works in English or Hinglish (e.g. chini, atta, shoes)</span>`
+            }
           </div>
-          <input id="prod-qty-input" class="input" type="number" min="1" max="50" value="1" title="Quantity" />
-          <button class="btn btn-secondary" type="submit">+ Add</button>
-        </form>
 
-        <div class="product-pills-row" id="product-queue-items">
-          ${
-            products.length
-              ? products
-                  .map(
-                    (p, idx) => `
-              <span class="product-pill">
-                <span>${escapeHtml(p.name)}</span>
-                <button class="pill-qty-btn" type="button" data-action="dec" data-idx="${idx}" aria-label="Decrease quantity">-</button>
-                <span class="mono">${p.quantity}</span>
-                <button class="pill-qty-btn" type="button" data-action="inc" data-idx="${idx}" aria-label="Increase quantity">+</button>
-                <button class="pill-qty-btn" type="button" data-action="remove" data-idx="${idx}" aria-label="Remove product">✕</button>
-              </span>
-            `
-                  )
-                  .join("")
-              : `<span class="small muted">Tip: Type a product above and click Next, or click + Add for multiple items.</span>`
-          }
+          <form id="add-product-form" class="search-row" autocomplete="off">
+            <div class="autocomplete-wrap">
+              <input id="prod-name-input" class="input input-lg" type="text" placeholder="Type product name (e.g. India Gate rice 1kg, chini, cotton t-shirt, earbuds)..." />
+              <div id="prod-suggestions" class="suggestions-menu" hidden></div>
+            </div>
+            <button class="btn btn-secondary btn-lg-secondary" type="submit">+ Add Item</button>
+          </form>
+
+          <div class="product-pills-row" id="product-queue-items">
+            ${
+              products.length
+                ? products
+                    .map(
+                      (p, idx) => `
+                <span class="product-pill">
+                  <span>${escapeHtml(p.name)}</span>
+                  ${
+                    p.limited_stock_label
+                      ? `<span class="pill pill-warning">${escapeHtml(p.limited_stock_label)}</span>`
+                      : ""
+                  }
+                  <button class="pill-qty-btn" type="button" data-action="remove" data-idx="${idx}" aria-label="Remove product">✕</button>
+                </span>
+              `
+                    )
+                    .join("")
+                : `<span class="small muted">Type a product and click <strong>Find Best Deals →</strong>, or click <strong>+ Add Item</strong> to compare multiple products.</span>`
+            }
+          </div>
+        </div>
+
+        <div class="search-field-card">
+          <div class="step-block-label">
+            <span>Delivery PIN Code or City</span>
+            <span id="loc-status-pill" class="pill ${hasLoc ? "pill-success" : "pill-neutral"}">
+              ${escapeHtml(formatLocationStatus(location, locationMeta))}
+            </span>
+          </div>
+
+          <div class="pincode-row">
+            <input
+              id="loc-pincode"
+              class="input input-lg"
+              type="text"
+              placeholder="Enter 6-digit PIN code or city (e.g. 560043, Bengaluru, Mumbai)"
+              value="${escapeHtml(inputDisplayValue)}"
+            />
+            <button
+              id="btn-detect-loc"
+              class="btn btn-secondary btn-lg-secondary"
+              type="button"
+              ${isDetectingLocation ? "disabled" : ""}
+            >
+              ${isDetectingLocation ? "Detecting..." : "📍 Use My Location"}
+            </button>
+            <button
+              id="btn-clear-loc"
+              class="btn btn-ghost btn-sm"
+              type="button"
+              title="Clear location (All India)"
+              ${hasLoc || inputDisplayValue ? "" : "hidden"}
+            >
+              Clear
+            </button>
+          </div>
+
+          <div id="loc-helper-text" class="small muted" style="margin-top:8px;">
+            ${escapeHtml(formatLocationHelper(location, locationMeta, preferences))}
+          </div>
+        </div>
+
+        <div class="search-cta-row">
+          <button id="btn-next-sites" class="btn btn-secondary btn-lg-secondary" type="button" ${
+            isComparing ? "disabled" : ""
+          }>
+            Choose Stores First
+          </button>
+          <button id="btn-quick-compare" class="btn btn-primary btn-hero-cta" type="button" ${
+            isComparing ? "disabled" : ""
+          }>
+            ${isComparing ? "Finding Best Options..." : "Find Best Deals →"}
+          </button>
         </div>
       </div>
 
-      <div class="step-block">
-        <div class="step-block-label">
-          <span>Delivery PIN Code</span>
-          <span id="loc-status-pill" class="pill ${hasLoc ? "pill-success" : "pill-neutral"}">
-            ${escapeHtml(formatLocationStatus(location, locationMeta))}
-          </span>
-        </div>
-
-        <div class="pincode-row">
-          <input
-            id="loc-pincode"
-            class="input"
-            type="text"
-            inputmode="numeric"
-            maxlength="6"
-            placeholder="Enter 6-digit PIN code (or auto-detect)"
-            value="${escapeHtml(location.pincode || "")}"
-          />
-          <button
-            id="btn-detect-loc"
-            class="btn btn-secondary"
-            type="button"
-            ${isDetectingLocation ? "disabled" : ""}
-          >
-            ${isDetectingLocation ? "Detecting..." : "Detect Location"}
-          </button>
-          <button
-            id="btn-clear-loc"
-            class="btn btn-ghost btn-sm"
-            type="button"
-            title="Clear PIN code (All India)"
-            ${hasLoc ? "" : "hidden"}
-          >
-            Clear
-          </button>
-        </div>
-
-        <div id="loc-helper-text" class="small muted" style="margin-top:6px;">
-          ${escapeHtml(formatLocationHelper(location, locationMeta))}
-        </div>
-      </div>
-
-      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-top:24px;">
-        <button id="btn-quick-compare" class="btn btn-secondary" type="button" ${
-          isComparing ? "disabled" : ""
-        }>
-          Compare All Available Stores
-        </button>
-        <button id="btn-next-sites" class="btn btn-primary btn-lg" type="button" ${
-          isComparing ? "disabled" : ""
-        }>
-          Next: Choose Websites →
-        </button>
+      <div class="trust-highlights" aria-hidden="true">
+        <span class="trust-item">✓ Shows real final price with delivery &amp; card offers</span>
+        <span class="trust-item">✓ Direct product links &amp; seller ratings</span>
+        <span class="trust-item">✓ Only shows stores delivering to your PIN</span>
       </div>
 
       ${
-        sampleBaskets.length
+        previewStores.length
           ? `
-        <div class="divider" style="margin:22px 0 14px;"></div>
-        <div class="sample-baskets">
-          <span class="small muted">Quick Bundles:</span>
-          ${sampleBaskets
-            .map(
-              (b) => `
-            <button class="chip-btn sample-basket-btn" type="button" data-basket-id="${escapeHtml(
-              b.id
-            )}">${escapeHtml(b.name)}</button>
-          `
-            )
-            .join("")}
+        <div class="store-preview-strip" aria-label="Supported Indian shopping sites">
+          <div class="store-preview-logos">
+            ${previewStores
+              .map(
+                (s) => `<span class="store-preview-pill">${renderSiteMonogram(s.id, s.name, sites, true)}<span>${escapeHtml(
+                  s.name
+                )}</span></span>`
+              )
+              .join("")}
+            <span class="store-preview-pill">+9 more stores</span>
+          </div>
         </div>
       `
           : ""
@@ -163,17 +218,33 @@ export function renderSearchPage(container, state, handlers) {
   let locTimer = null;
 
   pinEl.addEventListener("input", () => {
-    const cleaned = pinEl.value.replace(/\D/g, "").slice(0, 6);
-    if (pinEl.value !== cleaned) pinEl.value = cleaned;
+    const rawVal = pinEl.value;
+    const trimmed = rawVal.trim();
     clearTimeout(locTimer);
-    if (!cleaned) {
+    if (!trimmed) {
       handlers.onPincodeInput("");
       return;
     }
-    if (cleaned.length === 6) {
-      handlers.onPincodeInput(cleaned);
+    if (/^\d{6}$/.test(trimmed)) {
+      handlers.onPincodeInput(trimmed);
+      return;
+    }
+    if (/^\d+$/.test(trimmed) && trimmed.length < 6) {
+      handlers.onPincodeInput(trimmed, { partial: true });
+      return;
+    }
+    if (trimmed.length >= 3) {
+      handlers.onPincodeInput(trimmed, { pendingCity: true });
+      locTimer = setTimeout(() => handlers.onPincodeInput(trimmed), 320);
     } else {
-      locTimer = setTimeout(() => handlers.onPincodeInput(cleaned, { partial: true }), 80);
+      handlers.onPincodeInput(trimmed, { partial: true });
+    }
+  });
+  pinEl.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      clearTimeout(locTimer);
+      handlers.onPincodeInput(pinEl.value.trim());
     }
   });
 
@@ -186,6 +257,7 @@ export function renderSearchPage(container, state, handlers) {
   // Autocomplete
   const nameInput = container.querySelector("#prod-name-input");
   const sugMenu = container.querySelector("#prod-suggestions");
+  const limitedStockByTitle = new Map();
   let sugTimer = null;
 
   const showSuggestions = async (q) => {
@@ -195,19 +267,37 @@ export function renderSearchPage(container, state, handlers) {
         sugMenu.hidden = true;
         return;
       }
+      for (const s of data.suggestions) {
+        if (s.limited_stock_label) {
+          limitedStockByTitle.set(String(s.title || "").toLowerCase(), s.limited_stock_label);
+        }
+      }
       sugMenu.innerHTML = data.suggestions
         .map(
           (s) => `
         <button class="suggestion-item" type="button" data-title="${escapeHtml(s.title)}">
           <span>${escapeHtml(s.title)}</span>
-          <span class="pill pill-neutral">${escapeHtml(s.category)}</span>
+          <span style="display:flex;gap:6px;align-items:center;">
+            ${
+              s.is_closest_match
+                ? `<span class="pill pill-info">Closest match</span>`
+                : ""
+            }
+            ${
+              s.limited_stock_label
+                ? `<span class="pill pill-warning">${escapeHtml(s.limited_stock_label)}</span>`
+                : ""
+            }
+            <span class="pill pill-neutral">${escapeHtml(s.category)}</span>
+          </span>
         </button>
       `
         )
         .join("");
       sugMenu.hidden = false;
       sugMenu.querySelectorAll(".suggestion-item").forEach((itemBtn) => {
-        itemBtn.addEventListener("click", () => {
+        itemBtn.addEventListener("mousedown", (e) => {
+          e.preventDefault();
           nameInput.value = itemBtn.dataset.title;
           sugMenu.hidden = true;
         });
@@ -231,8 +321,8 @@ export function renderSearchPage(container, state, handlers) {
   const readDraft = () => {
     const name = nameInput.value.trim();
     if (!name) return null;
-    const quantity = Math.max(1, parseInt(container.querySelector("#prod-qty-input").value || "1", 10));
-    return { name, variant: "", quantity, max_budget: null };
+    const limited_stock_label = limitedStockByTitle.get(name.toLowerCase()) || "";
+    return { name, variant: "", quantity: 1, max_budget: null, preferences: {}, limited_stock_label };
   };
 
   container.querySelector("#add-product-form").addEventListener("submit", (e) => {
@@ -253,29 +343,23 @@ export function renderSearchPage(container, state, handlers) {
 
   container.querySelector("#btn-quick-compare").addEventListener("click", () => {
     const draft = readDraft();
-    if (draft) {
-      handlers.onAddProductAndCompare(draft);
-    } else if (products.length) {
-      handlers.onRunCompare();
+    if (draft) handlers.onAddProduct(draft, true);
+    if (draft || products.length) {
+      handlers.onStartSmartSearch();
     } else {
       nameInput.focus();
     }
   });
 
-  container.querySelectorAll("[data-action]").forEach((btn) => {
+  container.querySelectorAll("[data-action='remove']").forEach((btn) => {
     btn.addEventListener("click", () => {
       const idx = Number(btn.dataset.idx);
-      const act = btn.dataset.action;
-      if (act === "inc") handlers.onUpdateQty(idx, 1);
-      if (act === "dec") handlers.onUpdateQty(idx, -1);
-      if (act === "remove") handlers.onRemoveProduct(idx);
+      handlers.onRemoveProduct(idx);
     });
   });
 
   const saveBtn = container.querySelector("#btn-save-current-list");
   if (saveBtn) saveBtn.addEventListener("click", handlers.onSaveList);
-
-  container.querySelectorAll(".sample-basket-btn").forEach((btn) => {
-    btn.addEventListener("click", () => handlers.onLoadSampleBasket(btn.dataset.basketId));
-  });
+  const clearProdsBtn = container.querySelector("#btn-clear-products");
+  if (clearProdsBtn) clearProdsBtn.addEventListener("click", handlers.onClearProducts);
 }

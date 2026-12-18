@@ -14,7 +14,9 @@ from app.models import ChatMessage, ComparisonResponse
 _GEMINI_INTERACTIONS_URL = "https://generativelanguage.googleapis.com/v1/interactions"
 _GEMINI_DEFAULT_MODEL = "gemini-3.5-flash-lite"
 _GROQ_CHAT_URL = "https://api.groq.com/openai/v1/chat/completions"
-_GROQ_DEFAULT_MODEL = "llama-3.1-8b-instant"
+_GROQ_DEFAULT_MODEL = "llama-3.3-70b-versatile"
+_OPENROUTER_CHAT_URL = "https://openrouter.ai/api/v1/chat/completions"
+_OPENROUTER_DEFAULT_MODEL = "openrouter/free"
 
 
 def _build_context_summary(comparison: Optional[ComparisonResponse]) -> str:
@@ -22,9 +24,9 @@ def _build_context_summary(comparison: Optional[ComparisonResponse]) -> str:
     if comparison is None:
         return (
             "No comparison has been run yet. "
-            "ShopEasy compares products across 16 Indian sites (Flipkart, Amazon.in, Zepto, Blinkit, "
+            "ShopEasy compares products across 21 Indian sites (Flipkart, Amazon.in, Milkbasket, DMart Ready, Country Delight, Zepto, Blinkit, "
             "Swiggy Instamart, BigBasket, Croma, Reliance Digital, Vijay Sales, Tata CLiQ, JioMart, "
-            "Meesho, Snapdeal, Myntra, Ajio, Nykaa) by effective landed cost, Bayesian reviews, "
+            "Meesho, Snapdeal, Myntra, Ajio, Nykaa, Purplle, FirstCry) by effective landed cost, Bayesian reviews, "
             "seller trust, and PIN-code deliverability."
         )
 
@@ -88,7 +90,7 @@ def _system_prompt(context_summary: str) -> str:
     return (
         "You are ShopEasy AI, a concise, helpful Indian shopping assistant. "
         "Answer the user's question clearly in 2–5 short sentences or bullet points using ONLY the comparison data below when referencing prices, dealers, ratings, or delivery. "
-        "Never invent fake prices or unverified listings. If something isn't in the comparison context, state that clearly and suggest how they can search or add a custom quote.\n\n"
+        "Never invent fake prices or unverified listings. If something isn't in the comparison context, state that clearly and suggest how they can refine their search.\n\n"
         f"CURRENT COMPARISON CONTEXT:\n{context_summary}"
     )
 
@@ -141,32 +143,39 @@ async def _ask_gemini_free(
             await client.aclose()
 
 
-async def _ask_groq_free(
+async def _ask_openai_compatible(
+    url: str,
     api_key: str,
+    model: str,
     user_message: str,
     history: list[ChatMessage],
     system_prompt: str,
     http_client: Optional[httpx.AsyncClient],
+    extra_headers: Optional[dict[str, str]] = None,
 ) -> str:
     messages = [{"role": "system", "content": system_prompt}]
     for m in history[-6:]:
         messages.append({"role": m.role, "content": m.content})
     messages.append({"role": "user", "content": user_message})
 
+    headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+    if extra_headers:
+        headers.update(extra_headers)
+
     owns_client = http_client is None
     client = http_client or httpx.AsyncClient(timeout=15.0)
     try:
         resp = await client.post(
-            _GROQ_CHAT_URL,
-            headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-            json={"model": _GROQ_DEFAULT_MODEL, "messages": messages, "temperature": 0.3},
+            url,
+            headers=headers,
+            json={"model": model, "messages": messages, "temperature": 0.2},
         )
         resp.raise_for_status()
         data = resp.json()
         choices = data.get("choices", [])
         if choices and choices[0].get("message", {}).get("content"):
             return str(choices[0]["message"]["content"]).strip()
-        raise ValueError("Empty response from Groq API")
+        raise ValueError(f"Empty response from {url}")
     finally:
         if owns_client:
             await client.aclose()
@@ -235,8 +244,9 @@ def _built_in_answer(question: str, comparison: Optional[ComparisonResponse]) ->
 
     if any(w in q for w in ("site", "store", "zepto", "blinkit", "flipkart", "amazon")) and comparison is None:
         return (
-            "ShopEasy compares **16 Indian sites** out of the box—**Flipkart, Amazon.in, Zepto, Blinkit, Swiggy Instamart, BigBasket, "
-            "Croma, Reliance Digital, Vijay Sales, Tata CLiQ, JioMart, Meesho, Snapdeal, Myntra, Ajio, and Nykaa**—plus custom stores you add."
+            "ShopEasy compares **21 Indian sites** out of the box—**Flipkart, Amazon.in, Zepto, Blinkit, Swiggy Instamart, BigBasket, "
+            "Milkbasket, DMart Ready, Country Delight, Croma, Reliance Digital, Vijay Sales, Tata CLiQ, JioMart, Meesho, Snapdeal, "
+            "Myntra, Ajio, Nykaa, Purplle, and FirstCry**—plus custom stores you add."
         )
 
     if comparison is None or not comparison.products:
@@ -336,22 +346,21 @@ def _built_in_answer(question: str, comparison: Optional[ComparisonResponse]) ->
     return f"No eligible offers matched **{prod.query.name}** at **{loc}**. Try widening your filters or adding more websites."
 
 
-async def answer_chat_query(
+async def run_free_llm_completion(
     db: Database,
-    message: str,
-    comparison: Optional[ComparisonResponse],
-    history: list[ChatMessage],
+    user_prompt: str,
+    system_prompt: str,
+    history: list[ChatMessage] | tuple[ChatMessage, ...] = (),
     http_client: Optional[httpx.AsyncClient] = None,
-) -> dict[str, Any]:
-    """Route chat question to configured free LLM (Gemini Free -> Groq Free -> Local Ollama) or built-in assistant."""
+) -> Optional[dict[str, str]]:
+    """Call configured free LLM (Gemini Free -> Groq Free -> Local Ollama); returns None if all unavailable."""
     llm_cfg = db.get_llm_config()
-    context_summary = _build_context_summary(comparison)
-    sys_prompt = _system_prompt(context_summary)
+    hist_list = list(history)
 
     if llm_cfg["gemini_api_key"]:
         try:
             reply = await _ask_gemini_free(
-                llm_cfg["gemini_api_key"], message, history, sys_prompt, http_client
+                llm_cfg["gemini_api_key"], user_prompt, hist_list, system_prompt, http_client
             )
             return {
                 "reply": reply,
@@ -363,8 +372,14 @@ async def answer_chat_query(
 
     if llm_cfg["groq_api_key"]:
         try:
-            reply = await _ask_groq_free(
-                llm_cfg["groq_api_key"], message, history, sys_prompt, http_client
+            reply = await _ask_openai_compatible(
+                _GROQ_CHAT_URL,
+                llm_cfg["groq_api_key"],
+                _GROQ_DEFAULT_MODEL,
+                user_prompt,
+                hist_list,
+                system_prompt,
+                http_client,
             )
             return {
                 "reply": reply,
@@ -374,13 +389,33 @@ async def answer_chat_query(
         except Exception:
             pass
 
+    if llm_cfg.get("openrouter_api_key"):
+        try:
+            reply = await _ask_openai_compatible(
+                _OPENROUTER_CHAT_URL,
+                llm_cfg["openrouter_api_key"],
+                _OPENROUTER_DEFAULT_MODEL,
+                user_prompt,
+                hist_list,
+                system_prompt,
+                http_client,
+                extra_headers={"HTTP-Referer": "https://shopeasy.local", "X-Title": "ShopEasy"},
+            )
+            return {
+                "reply": reply,
+                "provider": "openrouter_free",
+                "provider_label": f"OpenRouter Free ({_OPENROUTER_DEFAULT_MODEL})",
+            }
+        except Exception:
+            pass
+
     try:
         reply, used_model = await _ask_ollama_local(
             llm_cfg["ollama_url"],
             llm_cfg["ollama_model"],
-            message,
-            history,
-            sys_prompt,
+            user_prompt,
+            hist_list,
+            system_prompt,
             http_client,
         )
         return {
@@ -389,7 +424,22 @@ async def answer_chat_query(
             "provider_label": f"Ollama Local ({used_model})",
         }
     except Exception:
-        pass
+        return None
+
+
+async def answer_chat_query(
+    db: Database,
+    message: str,
+    comparison: Optional[ComparisonResponse],
+    history: list[ChatMessage],
+    http_client: Optional[httpx.AsyncClient] = None,
+) -> dict[str, Any]:
+    """Route chat question to configured free LLM (Gemini Free -> Groq Free -> Local Ollama) or built-in assistant."""
+    context_summary = _build_context_summary(comparison)
+    sys_prompt = _system_prompt(context_summary)
+    llm_res = await run_free_llm_completion(db, message, sys_prompt, history, http_client=http_client)
+    if llm_res:
+        return llm_res
 
     return {
         "reply": _built_in_answer(message, comparison),

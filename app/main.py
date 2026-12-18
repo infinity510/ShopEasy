@@ -12,6 +12,7 @@ import httpx
 from aiohttp import web
 from pydantic import ValidationError
 
+from app.agent_search import analyze_search_queries
 from app.assistant import answer_chat_query
 from app.auth import (
     SESSION_COOKIE_NAME,
@@ -23,14 +24,16 @@ from app.auth import (
     verify_google_id_token,
     verify_session_cookie,
 )
-from app.config import APP_NAME, DB_PATH, HOST, PORT, SCORING_PRESETS
+from app.config import APP_NAME, DB_PATH, DEFAULT_CURRENCY, HOST, PORT, SCORING_PRESETS
 from app.connectors.demo_catalog import SAMPLE_BASKETS, get_catalog_suggestions
 from app.connectors.url_metadata import parse_product_url
 from app.db import Database
 from app.engine.location import (
     detect_location,
+    evaluate_site_category_compatibility,
     evaluate_site_serviceability,
     resolve_location,
+    resolve_location_smart_async,
     resolve_pincode_async,
 )
 from app.engine.matcher import normalize_text
@@ -46,6 +49,7 @@ from app.models import (
     ParseUrlRequest,
     RescoreRequest,
     SavedListCreate,
+    SearchAnalyzeRequest,
     SettingsUpdate,
     UserPreferencesUpdate,
 )
@@ -85,13 +89,25 @@ def create_app(
     google_http_client: Optional[httpx.AsyncClient] = None,
     llm_http_client: Optional[httpx.AsyncClient] = None,
     location_http_client: Optional[httpx.AsyncClient] = None,
+    shopping_http_client: Optional[httpx.AsyncClient] = None,
 ) -> web.Application:
     db = Database(db_path)
-    service = ComparisonService(db)
+    service = ComparisonService(
+        db,
+        llm_http_client=llm_http_client,
+        shopping_http_client=shopping_http_client,
+    )
 
     app = web.Application()
     app[DB_KEY] = db
     app[SERVICE_KEY] = service
+
+    async def _add_no_cache_headers(request: web.Request, response: web.StreamResponse) -> None:
+        if request.path == "/" or request.path.startswith("/static/"):
+            response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+            response.headers["Pragma"] = "no-cache"
+
+    app.on_response_prepare.append(_add_no_cache_headers)
 
     def _set_session_cookie(response: web.StreamResponse, user_id: str) -> None:
         raw_token = secrets.token_urlsafe(32)
@@ -126,7 +142,7 @@ def create_app(
                     "demo_catalog": True,
                     "manual_entry": True,
                     "url_metadata": True,
-                    "live_api": settings["has_serpapi_key"],
+                    "live_api": settings["has_serpapi_key"] or settings["has_serper_key"],
                     "google_oauth": settings["google_oauth_configured"],
                     "google_gis": settings["google_gis_configured"],
                 },
@@ -245,15 +261,45 @@ def create_app(
         user = get_current_user(request, db)
         payload = await _parse_model(request, UserPreferencesUpdate)
         if payload.location is not None:
-            db.set_user_preference(user.id, "location", payload.location.model_dump_json())
+            loc_pin = (payload.location.pincode or "").strip()
+            loc_city = (payload.location.city or "").strip()
+            if loc_pin or loc_city:
+                resolved, _ = await resolve_location_smart_async(
+                    pincode=loc_pin,
+                    city=loc_city,
+                    db=db,
+                    location_http_client=location_http_client,
+                    llm_http_client=llm_http_client,
+                )
+                normalized = DeliveryLocation(
+                    pincode=resolved.pincode or loc_pin,
+                    city=resolved.city or loc_city,
+                )
+                db.set_user_preference(user.id, "location", normalized.model_dump_json())
+            else:
+                db.set_user_preference(user.id, "location", DeliveryLocation().model_dump_json())
+        if payload.default_sites is not None:
+            valid_site_ids = set(db.get_site_map(user.id).keys())
+            cleaned_sites = [
+                sid for sid in dict.fromkeys(payload.default_sites) if sid in valid_site_ids
+            ]
+            db.set_user_preference(user.id, "default_sites", json.dumps(cleaned_sites))
+        if payload.priority_preset is not None:
+            db.set_user_preference(user.id, "priority_preset", payload.priority_preset)
+        if payload.apply_bank_discount is not None:
+            db.set_user_preference(
+                user.id, "apply_bank_discount", "1" if payload.apply_bank_discount else "0"
+            )
         if payload.currency:
-            db.set_user_preference(user.id, "currency", payload.currency.strip().upper()[:6])
+            db.set_user_preference(user.id, "currency", DEFAULT_CURRENCY)
         return web.json_response({"preferences": db.get_user_preferences(user.id)})
 
     # --- Location Resolution & Auto-Detection ---
     async def resolve_location_endpoint(request: web.Request) -> web.Response:
+        raw_q = request.query.get("q", "").strip()
         pin = request.query.get("pincode", "").strip()
-        if not pin:
+        city = request.query.get("city", "").strip()
+        if not (raw_q or pin or city):
             resolved = resolve_location(None)
             return web.json_response(
                 {
@@ -263,10 +309,18 @@ def create_app(
                     "zone": resolved.zone,
                     "region": resolved.region,
                     "label": "All India",
+                    "corrected_from": "",
                     "is_specified": False,
                 }
             )
-        resolved = await resolve_pincode_async(pin, http_client=location_http_client)
+        resolved, meta = await resolve_location_smart_async(
+            query=raw_q,
+            pincode=pin,
+            city=city,
+            db=db,
+            location_http_client=location_http_client,
+            llm_http_client=llm_http_client,
+        )
         return web.json_response(
             {
                 "pincode": resolved.pincode,
@@ -275,6 +329,8 @@ def create_app(
                 "zone": resolved.zone,
                 "region": resolved.region,
                 "label": resolved.label,
+                "corrected_from": meta.get("corrected_from", ""),
+                "provider": meta.get("provider", ""),
                 "is_specified": resolved.is_specified,
             }
         )
@@ -313,13 +369,20 @@ def create_app(
     # --- Sites ---
     async def list_sites(request: web.Request) -> web.Response:
         user = get_current_user(request, db)
+        raw_q = request.query.get("q", "").strip()
         pincode = request.query.get("pincode", "").strip()
         city = request.query.get("city", "").strip()
-        if pincode or city:
-            if pincode and not city:
-                resolved = await resolve_pincode_async(pincode, http_client=location_http_client)
-            else:
-                resolved = resolve_location(DeliveryLocation(pincode=pincode, city=city))
+        raw_cats = request.query.get("categories", "").strip()
+        requested_categories = [c.strip() for c in raw_cats.split(",") if c.strip()]
+        if raw_q or pincode or city:
+            resolved, _ = await resolve_location_smart_async(
+                query=raw_q,
+                pincode=pincode,
+                city=city,
+                db=db,
+                location_http_client=location_http_client,
+                llm_http_client=llm_http_client,
+            )
         else:
             resolved = resolve_location(None)
 
@@ -329,16 +392,28 @@ def create_app(
             if s.is_custom:
                 deliverable = True
                 note = "Custom store"
+            cat_ok, cat_note = evaluate_site_category_compatibility(
+                s.supported_categories,
+                requested_categories,
+                is_custom=s.is_custom,
+            )
             item = s.model_dump()
             item["is_deliverable"] = deliverable
             item["delivery_note"] = note
+            item["is_category_compatible"] = cat_ok
+            item["category_note"] = cat_note
             sites_out.append(item)
 
+        eligible_count = sum(
+            1 for item in sites_out if item["is_deliverable"] and item["is_category_compatible"]
+        )
         return web.json_response(
             {
                 "sites": sites_out,
                 "resolved_location_label": resolved.label,
+                "requested_categories": requested_categories,
                 "deliverable_count": sum(1 for item in sites_out if item["is_deliverable"]),
+                "eligible_count": eligible_count,
             }
         )
 
@@ -364,6 +439,14 @@ def create_app(
                 "sample_baskets": SAMPLE_BASKETS,
             }
         )
+
+    # --- Smart Search Intent & Category Options Analysis ---
+    async def search_analyze(request: web.Request) -> web.Response:
+        req = await _parse_model(request, SearchAnalyzeRequest)
+        analysis = await analyze_search_queries(
+            db, req.products, req.location, http_client=llm_http_client
+        )
+        return web.json_response(analysis)
 
     # --- Comparison & Rescore ---
     async def compare(request: web.Request) -> web.Response:
@@ -437,6 +520,7 @@ def create_app(
             return_days=payload.return_days,
             warranty_months=payload.warranty_months,
             in_stock=payload.in_stock,
+            stock_count=payload.stock_count,
             cod_available=payload.cod_available,
             product_url=payload.product_url.strip(),
             source_mode="manual",
@@ -539,15 +623,20 @@ def create_app(
         user = get_current_user(request, db)
         payload = await _parse_model(request, SettingsUpdate)
         if payload.currency:
-            curr = payload.currency.strip().upper()[:6]
-            db.set_setting("currency", curr)
-            db.set_user_preference(user.id, "currency", curr)
+            db.set_setting("currency", DEFAULT_CURRENCY)
+            db.set_user_preference(user.id, "currency", DEFAULT_CURRENCY)
         if payload.clear_serpapi_key:
             db.delete_setting("serpapi_key")
         elif payload.serpapi_key is not None:
             cleaned = payload.serpapi_key.strip()
             if cleaned:
                 db.set_setting("serpapi_key", cleaned)
+        if payload.clear_serper_key:
+            db.delete_setting("serper_key")
+        elif payload.serper_key is not None:
+            cleaned_serper = payload.serper_key.strip()
+            if cleaned_serper:
+                db.set_setting("serper_key", cleaned_serper)
         if payload.clear_google_oauth:
             db.delete_setting("google_client_id")
             db.delete_setting("google_client_secret")
@@ -559,12 +648,15 @@ def create_app(
         if payload.clear_llm_keys:
             db.delete_setting("gemini_api_key")
             db.delete_setting("groq_api_key")
+            db.delete_setting("openrouter_api_key")
             db.delete_setting("ollama_model")
         else:
             if payload.gemini_api_key is not None and payload.gemini_api_key.strip():
                 db.set_setting("gemini_api_key", payload.gemini_api_key.strip())
             if payload.groq_api_key is not None and payload.groq_api_key.strip():
                 db.set_setting("groq_api_key", payload.groq_api_key.strip())
+            if payload.openrouter_api_key is not None and payload.openrouter_api_key.strip():
+                db.set_setting("openrouter_api_key", payload.openrouter_api_key.strip())
             if payload.ollama_model is not None:
                 db.set_setting("ollama_model", payload.ollama_model.strip())
         return web.json_response({"settings": db.get_public_settings()})
@@ -585,6 +677,7 @@ def create_app(
     app.router.add_post("/api/sites", add_site)
     app.router.add_delete("/api/sites/{site_id}", delete_site)
     app.router.add_get("/api/catalog/suggestions", catalog_suggestions)
+    app.router.add_post("/api/search/analyze", search_analyze)
     app.router.add_post("/api/compare", compare)
     app.router.add_post("/api/rescore", rescore)
     app.router.add_post("/api/offers/parse-url", parse_url)

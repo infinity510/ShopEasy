@@ -9,9 +9,18 @@ function _podiumCard(slotLabel, cardClass, pillClass, scored, currency, sites, q
     o.id
   )}" role="button" tabindex="0" title="Click to view all discounts &amp; product details">
       <div>
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
           <span class="pill ${pillClass}">${escapeHtml(slotLabel)}</span>
-          <span class="pill pill-neutral mono">${scored.total_score.toFixed(1)}/100</span>
+          <div style="display:flex;align-items:center;gap:5px;">
+            ${
+              o.source_mode === "live_api"
+                ? `<span class="pill pill-success">${o.price_source_label === "Store Index Quote" ? "Index" : "Live"}</span>`
+                : o.source_mode === "demo"
+                ? `<span class="pill pill-warning" title="Reference estimate — open store to check live PIN price">~Est.</span>`
+                : ""
+            }
+            <span class="pill pill-neutral mono" title="Combined score across price, customer reviews &amp; delivery speed">Score ${scored.total_score.toFixed(0)}/100</span>
+          </div>
         </div>
 
         <div style="display:flex;align-items:center;gap:10px;margin-top:10px;">
@@ -29,13 +38,35 @@ function _podiumCard(slotLabel, cardClass, pillClass, scored, currency, sites, q
         <div class="small muted" style="margin-top:7px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
           ${escapeHtml(o.product_title)}
         </div>
+        ${
+          scored.stock_alert || (scored.preference_matches && scored.preference_matches.length)
+            ? `<div style="margin-top:5px;display:flex;gap:4px;flex-wrap:wrap;">
+                ${
+                  scored.stock_alert
+                    ? `<span class="pill ${
+                        scored.stock_alert === "Out of stock" ? "pill-danger" : "pill-warning"
+                      }">${escapeHtml(scored.stock_alert)}</span>`
+                    : ""
+                }
+                ${(scored.preference_matches || [])
+                  .slice(0, 2)
+                  .map((m) => `<span class="pill pill-info">${escapeHtml(m)}</span>`)
+                  .join("")}
+              </div>`
+            : ""
+        }
       </div>
 
       <div style="display:flex;justify-content:space-between;align-items:flex-end;gap:10px;padding-top:10px;border-top:1px solid var(--border);">
         <div>
           <div class="mono" style="font-size:21px;font-weight:800;line-height:1;">
-            ${formatMoney(scored.effective_unit_cost, currency)}
+            ${o.source_mode === "demo" ? "~" : ""}${formatMoney(scored.effective_unit_cost, currency)}
           </div>
+          ${
+            scored.unit_price_label
+              ? `<div class="small muted" style="margin-top:2px;">${escapeHtml(scored.unit_price_label)}</div>`
+              : ""
+          }
           <div class="small" style="margin-top:4px;color:${
             scored.is_deliverable ? "var(--success)" : "var(--danger)"
           };font-weight:600;">
@@ -71,18 +102,113 @@ export function renderWinnerSummary(productComp, currency, sites = []) {
 
   const warningsHtml =
     productComp.warnings && productComp.warnings.length
-      ? productComp.warnings.map((w) => `<div class="alert alert-warning">${escapeHtml(w)}</div>`).join("")
+      ? productComp.warnings
+          .map((w) => {
+            const low = w.toLowerCase();
+            const isInfo =
+              low.includes("showing available pack weights") ||
+              low.includes("showing all available pack weights") ||
+              low.includes("ambiguous") ||
+              low.includes("switch to") ||
+              low.includes("direct store links") ||
+              low.includes("showing closest match") ||
+              low.includes("ai closest match");
+            return `<div class="alert ${isInfo ? "alert-info" : "alert-warning"}">${escapeHtml(w)}</div>`;
+          })
+          .join("")
+      : "";
+
+  const hasWeightFilteredOffers = (productComp.offers || []).some(
+    (o) => o.filtered_out && (o.filter_reason || "").startsWith("Pack weight ")
+  );
+  const showAllWeightsBtnHtml = hasWeightFilteredOffers
+    ? `<button id="btn-show-all-weights" class="btn btn-secondary btn-sm" type="button">Show All Weights</button>`
+    : "";
+  const hasDemoHiddenOffers = (productComp.offers || []).some(
+    (o) => o.filtered_out && (o.filter_reason || "").includes("Demo catalog hidden")
+  );
+  const showEstimatesBtnHtml = hasDemoHiddenOffers
+    ? `<button id="btn-show-estimates" class="btn btn-secondary btn-sm" type="button">Include Reference Estimates</button>`
+    : "";
+
+  const intentChoices = Array.isArray(productComp.intent_choices) ? productComp.intent_choices : [];
+  const intentSwitchHtml =
+    intentChoices.length >= 2
+      ? `
+      <div class="alert alert-info" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
+        <span>Switch interpretation for <strong>${escapeHtml(productComp.query.name)}</strong>:</span>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          ${intentChoices
+            .map(
+              (opt) => `
+            <button
+              class="btn btn-secondary btn-sm btn-switch-intent"
+              type="button"
+              data-intent-query="${escapeHtml(opt.query)}"
+              data-intent-group="${escapeHtml(opt.category_group)}"
+              data-intent-label="${escapeHtml(opt.label)}"
+            >
+              ${escapeHtml(opt.label)}
+            </button>
+          `
+            )
+            .join("")}
+        </div>
+      </div>
+    `
       : "";
 
   if (!best) {
+    const directLinks = productComp.direct_store_links || [];
+    if (productComp.total_offers === 0 && directLinks.length > 0) {
+      return `
+        <div>
+          <h3 style="margin:0 0 8px;font-size:18px;">${escapeHtml(productComp.matched_catalog_name)}</h3>
+          ${warningsHtml}
+          ${intentSwitchHtml}
+          <div class="winner-card overall" style="gap:10px;">
+            <span class="pill pill-info">Direct Store Search Links Ready</span>
+            <p class="small muted" style="margin:0;">
+              Live prices for <strong>${escapeHtml(
+                productComp.query.name
+              )}</strong> vary by store PIN. Open any compatible store delivering to your PIN to view live stock &amp; checkout price:
+            </p>
+            <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:4px;">
+              ${directLinks
+                .map(
+                  (lnk) => `
+                <a class="btn btn-secondary btn-sm" href="${escapeHtml(
+                  lnk.url
+                )}" target="_blank" rel="noopener" style="gap:6px;">
+                  ${renderSiteMonogram(lnk.site_id, lnk.site_name, sites, true)}
+                  <span>Search on ${escapeHtml(lnk.site_name)} ↗</span>
+                </a>
+              `
+                )
+                .join("")}
+            </div>
+          </div>
+        </div>
+      `;
+    }
     return `
       <div>
-        <h3 style="margin:0 0 8px;font-size:18px;">${escapeHtml(productComp.matched_catalog_name)}</h3>
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
+          <h3 style="margin:0;font-size:18px;">${escapeHtml(productComp.matched_catalog_name)}</h3>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            ${showAllWeightsBtnHtml}
+            ${showEstimatesBtnHtml}
+          </div>
+        </div>
         ${warningsHtml}
         <div class="winner-card overall">
           <span class="pill pill-warning">No Match Under Current Filters</span>
           <p class="small muted" style="margin:4px 0 0;">
-            Try resetting filters, enabling "Show excluded", or adding a custom seller quote.
+            ${
+              hasDemoHiddenOffers
+                ? "No live-only quotes matched for this item yet. Click 'Include Reference Estimates' above or open Direct Store Links."
+                : 'Try resetting filters or enabling "Show excluded".'
+            }
           </p>
         </div>
       </div>
@@ -131,16 +257,51 @@ export function renderWinnerSummary(productComp, currency, sites = []) {
     cards.push({ label: thirdLabel, cls: "trusted", pill: "pill-accent", scored: third });
   }
 
+  const ai = productComp.ai_decision;
+  const aiBannerHtml =
+    ai && ai.headline
+      ? `
+      ${intentSwitchHtml}
+      <div class="ai-choice-banner" style="margin-bottom:12px;">
+        <div style="min-width:0;flex:1 1 320px;">
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            <span class="pill pill-info">✨ ShopEasy AI Choice</span>
+            <strong style="font-size:14px;">${escapeHtml(ai.headline)}</strong>
+          </div>
+          <div class="small" style="margin-top:4px;">${escapeHtml(ai.reasoning)}</div>
+          ${ai.backup_tip ? `<div class="small muted" style="margin-top:2px;">${escapeHtml(ai.backup_tip)}</div>` : ""}
+        </div>
+        ${
+          ai.chosen_offer_id
+            ? `<button class="btn btn-primary btn-sm ai-pick-open-btn" type="button" data-open-offer="${escapeHtml(
+                ai.chosen_offer_id
+              )}">View AI Pick &amp; Discounts →</button>`
+            : ""
+        }
+      </div>
+    `
+      : "";
+
+  const hasAnyEstimates = eligible.some((o) => o.offer.source_mode === "demo");
+
   return `
     <div>
       <div style="display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
         <div>
           <h3 style="margin:0;font-size:18px;">${escapeHtml(productComp.matched_catalog_name)}</h3>
-          <span class="small muted">Click any product card or seller strip below to view all discounts &amp; full details</span>
+          <span class="small muted">
+            Tap any deal card or row to view full discounts &amp; store link${
+              hasAnyEstimates ? " · ~Est. = reference catalog estimate (verify live PIN price on store)" : ""
+            }
+          </span>
         </div>
-        <span class="small muted">${productComp.eligible_offers} eligible of ${productComp.total_offers} sellers</span>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          ${showAllWeightsBtnHtml}
+          <span class="small muted">${productComp.eligible_offers} eligible of ${productComp.total_offers} sellers</span>
+        </div>
       </div>
       ${warningsHtml}
+      ${aiBannerHtml}
       <div class="podium-grid">
         ${cards
           .map((c) => _podiumCard(c.label, c.cls, c.pill, c.scored, currency, sites, qty))

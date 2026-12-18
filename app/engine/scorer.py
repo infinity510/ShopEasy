@@ -13,6 +13,7 @@ from app.config import (
     CURRENCY_SYMBOL,
 )
 from app.engine.location import ResolvedLocation, evaluate_deliverability, resolve_location
+from app.engine.matcher import normalize_text
 from app.models import (
     ComparisonFilters,
     DealerOffer,
@@ -38,10 +39,12 @@ def compute_effective_unit_cost(
     offer: DealerOffer,
     apply_bank_discount: bool,
     extra_shipping_fee: float = 0.0,
+    waive_small_order_fee: bool = False,
 ) -> float:
     """Calculate landed unit price including shipping & remote surcharges minus optional bank discount."""
     discount = offer.bank_discount if apply_bank_discount else 0.0
-    return round(max(1.0, offer.listed_price + offer.shipping_fee + extra_shipping_fee - discount), 2)
+    base_shipping = 0.0 if (waive_small_order_fee and offer.shipping_fee <= 49.0) else offer.shipping_fee
+    return round(max(1.0, offer.listed_price + base_shipping + extra_shipping_fee - discount), 2)
 
 
 def compute_bayesian_rating(rating: float, count: int, prior: float, min_reviews: int) -> float:
@@ -83,6 +86,10 @@ def compute_cost_score(effective_cost: float, min_cost: float, max_cost: float) 
     return round(max(0.0, min(100.0, raw)), 2)
 
 
+def _is_offer_in_stock(offer: DealerOffer) -> bool:
+    return offer.in_stock and (offer.stock_count is None or offer.stock_count > 0)
+
+
 def _check_filter(
     offer: DealerOffer,
     filters: ComparisonFilters,
@@ -96,7 +103,7 @@ def _check_filter(
     """Return (is_eligible, rejection_reason)."""
     if filters.deliverable_only and not is_deliverable:
         return False, delivery_status_label
-    if filters.in_stock_only and not offer.in_stock:
+    if filters.in_stock_only and not _is_offer_in_stock(offer):
         return False, "Out of stock"
     if filters.cod_only and not cod_available_at_location:
         return False, "Cash on Delivery unavailable"
@@ -200,6 +207,111 @@ def _build_why_reasons(
     return reasons
 
 
+def _compute_unit_price_label(offer: DealerOffer, eff_unit: float) -> str:
+    if offer.pack_weight_grams <= 0:
+        return ""
+    units = offer.pack_weight_grams / 1000.0
+    if units <= 0:
+        return ""
+    unit_cost = eff_unit / units
+    suffix = "L" if offer.unit_measure_type == "volume" else "kg"
+    return f"{CURRENCY_SYMBOL}{unit_cost:,.0f} / {suffix}"
+
+
+def _evaluate_query_preferences(
+    offer: DealerOffer,
+    query: ProductQuery,
+    adjusted_delivery_days: int,
+) -> tuple[bool, str, float, list[str]]:
+    """
+    Evaluate buyer category preferences (size, fit, fabric, color, weight, quality, specs)
+    against a dealer offer.
+    Returns: (is_eligible, exclusion_reason, score_adjustment, preference_match_tags).
+    """
+    prefs = query.preferences or {}
+    if not prefs:
+        return True, "", 0.0, []
+
+    bonus = 0.0
+    tags: list[str] = []
+
+    pref_size = str(prefs.get("size") or "").strip()
+    if pref_size and pref_size.lower() != "any" and offer.available_sizes:
+        norm_target = pref_size.lower()
+        if any(s.lower() == norm_target for s in offer.available_sizes):
+            tags.append(f"Size {pref_size} available")
+            bonus += 5.0
+        else:
+            return (
+                False,
+                f"Size {pref_size} out of stock (available: {', '.join(offer.available_sizes[:4])})",
+                -25.0,
+                [],
+            )
+
+    pref_fit = str(prefs.get("fit") or "").strip()
+    if pref_fit and pref_fit.lower() != "any" and offer.fit_type:
+        if pref_fit.lower() in offer.fit_type.lower() or offer.fit_type.lower() in pref_fit.lower():
+            tags.append(offer.fit_type)
+            bonus += 7.0
+        else:
+            bonus -= 6.0
+
+    pref_fabric = str(prefs.get("fabric") or "").strip()
+    if pref_fabric and pref_fabric.lower() != "any" and offer.fabric_type:
+        if pref_fabric.lower() in offer.fabric_type.lower() or offer.fabric_type.lower() in pref_fabric.lower():
+            tags.append(offer.fabric_type)
+            bonus += 5.0
+        else:
+            bonus -= 3.0
+
+    pref_color = str(prefs.get("color") or "").strip()
+    if pref_color and pref_color.lower() != "any" and offer.color_options:
+        if any(pref_color.lower() == c.lower() for c in offer.color_options):
+            tags.append(f"{pref_color} color")
+            bonus += 5.0
+        else:
+            bonus -= 4.0
+
+    pref_weight = str(prefs.get("weight") or "").strip()
+    if pref_weight and pref_weight.lower() != "any" and offer.pack_weight_label:
+        if normalize_text(pref_weight) == normalize_text(offer.pack_weight_label):
+            tags.append(f"Exact {offer.pack_weight_label} pack")
+            bonus += 22.0
+        else:
+            bonus -= 4.0
+
+    pref_quality = str(prefs.get("quality") or "").strip().lower()
+    if pref_quality == "organic":
+        if offer.is_organic:
+            tags.append("Certified Organic")
+            bonus += 10.0
+        else:
+            bonus -= 6.0
+    elif pref_quality == "premium" and (
+        offer.fulfillment_tier == "brand_official" or "classic" in offer.product_title.lower()
+    ):
+        tags.append("Premium Grade")
+        bonus += 4.0
+
+    pref_delivery = str(prefs.get("delivery_pref") or "").strip().lower()
+    if pref_delivery == "quick" and adjusted_delivery_days == 0:
+        tags.append("Quick 10–30m delivery")
+        bonus += 8.0
+    elif pref_delivery == "bulk" and offer.pack_weight_grams >= 5000:
+        tags.append("Bulk Value Pack")
+        bonus += 5.0
+
+    pref_spec = str(prefs.get("spec") or "").strip()
+    if pref_spec and pref_spec.lower() != "any":
+        haystack = f"{offer.product_title} {' '.join(offer.key_specs)}".lower()
+        if pref_spec.lower() in haystack:
+            tags.append(pref_spec)
+            bonus += 12.0
+
+    return True, "", bonus, tags
+
+
 def score_product_offers(
     query: ProductQuery,
     matched_catalog_name: str,
@@ -219,25 +331,117 @@ def score_product_offers(
     prod_split = weights.product_vs_dealer_split
     dealer_split = 1.0 - prod_split
 
-    prelim: list[tuple[DealerOffer, float, bool, str, bool, str, int, float, bool]] = []
+    prelim: list[tuple[DealerOffer, float, bool, str, bool, str, int, float, bool, float, list[str]]] = []
     for offer in offers:
         is_deliv, deliv_label, adj_eta, surcharge, cod_ok = evaluate_deliverability(offer, resolved_loc)
-        eff_unit = compute_effective_unit_cost(offer, weights.apply_bank_discount, surcharge)
+        eff_unit = compute_effective_unit_cost(
+            offer,
+            weights.apply_bank_discount,
+            surcharge,
+            waive_small_order_fee=weights.waive_small_order_fee,
+        )
         eligible, reason = _check_filter(
             offer, filters, eff_unit, query.max_budget, is_deliv, deliv_label, adj_eta, cod_ok
         )
+        pref_ok, pref_reason, pref_bonus, pref_tags = _evaluate_query_preferences(offer, query, adj_eta)
+        if eligible and not pref_ok:
+            eligible = False
+            reason = pref_reason
         prelim.append(
-            (offer, eff_unit, eligible, reason, is_deliv, deliv_label, adj_eta, surcharge, cod_ok)
+            (offer, eff_unit, eligible, reason, is_deliv, deliv_label, adj_eta, surcharge, cod_ok, pref_bonus, pref_tags)
         )
 
-    eligible_costs = [eff for _, eff, eligible, *_ in prelim if eligible]
-    all_costs = [eff for _, eff, *_ in prelim]
+    # Filter mismatched pack weights only when >=2 deliverable stores carry the requested weight
+    # (and at least half of weighted stores); otherwise relax automatically so available weights stay visible.
+    pref_weight = str((query.preferences or {}).get("weight") or "").strip()
+    if pref_weight and pref_weight.lower() != "any":
+        norm_target_weight = normalize_text(pref_weight)
+        exact_sites = {
+            offer.site_id
+            for offer, _, eligible, *_ in prelim
+            if eligible and offer.pack_weight_label and normalize_text(offer.pack_weight_label) == norm_target_weight
+        }
+        weighted_sites = {
+            offer.site_id
+            for offer, _, eligible, *_ in prelim
+            if eligible and offer.pack_weight_label
+        }
+        has_broad_exact_pack = (
+            len(exact_sites) >= 2 and len(exact_sites) * 2 >= len(weighted_sites)
+        )
+        if has_broad_exact_pack:
+            updated_prelim = []
+            for entry in prelim:
+                offer, eff_unit, eligible, reason, *rest = entry
+                if (
+                    eligible
+                    and offer.pack_weight_label
+                    and normalize_text(offer.pack_weight_label) != norm_target_weight
+                ):
+                    eligible = False
+                    reason = f"Pack weight {offer.pack_weight_label} (you selected {pref_weight})"
+                updated_prelim.append((offer, eff_unit, eligible, reason, *rest))
+            prelim = updated_prelim
+        else:
+            available_labels: list[str] = []
+            seen_w: set[str] = set()
+            for offer, _, eligible, *_ in prelim:
+                if eligible and offer.pack_weight_label:
+                    key = normalize_text(offer.pack_weight_label)
+                    if key not in seen_w:
+                        seen_w.add(key)
+                        available_labels.append(offer.pack_weight_label)
+            if available_labels:
+                avail_str = ", ".join(available_labels[:4])
+                if not exact_sites:
+                    local_warnings.append(
+                        f"{pref_weight} pack isn't listed across your stores — showing available pack weights ({avail_str})."
+                    )
+                else:
+                    local_warnings.append(
+                        f"Only {len(exact_sites)} store lists {pref_weight} — showing all available pack weights ({avail_str}) too."
+                    )
 
-    min_cost = min(eligible_costs) if eligible_costs else (min(all_costs) if all_costs else 0.0)
-    max_cost = max(eligible_costs) if eligible_costs else (max(all_costs) if all_costs else 0.0)
-    avg_cost = (sum(eligible_costs) / len(eligible_costs)) if eligible_costs else (
-        sum(all_costs) / len(all_costs) if all_costs else 0.0
+    eligible_rows = [row for row in prelim if row[2]]
+    distinct_pack_labels = {
+        normalize_text(row[0].pack_weight_label)
+        for row in eligible_rows
+        if row[0].pack_weight_label
+    }
+    compare_by_unit_rate = len(distinct_pack_labels) > 1 and all(
+        row[0].pack_weight_grams > 0 for row in eligible_rows
     )
+
+    def _comparable_cost(offer: DealerOffer, eff: float) -> float:
+        if compare_by_unit_rate and offer.pack_weight_grams > 0:
+            return round(eff / (offer.pack_weight_grams / 1000.0), 4)
+        return eff
+
+    eligible_comp_costs = [_comparable_cost(row[0], row[1]) for row in eligible_rows]
+    all_comp_costs = [_comparable_cost(row[0], row[1]) for row in prelim]
+
+    min_cost = (
+        min(eligible_comp_costs)
+        if eligible_comp_costs
+        else (min(all_comp_costs) if all_comp_costs else 0.0)
+    )
+    max_cost = (
+        max(eligible_comp_costs)
+        if eligible_comp_costs
+        else (max(all_comp_costs) if all_comp_costs else 0.0)
+    )
+
+    # Group eligible offers by pack weight (or uniform pool) so savings never compare 1 kg vs 5 kg
+    pack_costs: dict[str, list[float]] = defaultdict(list)
+    for row in eligible_rows:
+        pack_key = normalize_text(row[0].pack_weight_label) or "__default__"
+        pack_costs[pack_key].append(row[1])
+    pack_stats: dict[str, tuple[float, float, float]] = {
+        pk: (min(vals), max(vals), sum(vals) / len(vals))
+        for pk, vals in pack_costs.items()
+    }
+
+    all_costs = [eff for _, eff, *_ in prelim]
     fastest_days = min(
         (adj_eta for _, _, eligible, _, is_deliv, _, adj_eta, *_ in prelim if eligible and is_deliv),
         default=0,
@@ -256,6 +460,8 @@ def score_product_offers(
         adj_eta,
         surcharge,
         cod_ok,
+        pref_bonus,
+        pref_tags,
     ) in prelim:
         b_prod = compute_bayesian_rating(
             offer.product_rating,
@@ -274,12 +480,23 @@ def score_product_offers(
         dealer_score = compute_dealer_trust_score(offer, b_dealer, adj_eta)
         review_trust_score = round(prod_split * prod_score + dealer_split * dealer_score, 2)
 
-        c_score = compute_cost_score(eff_unit, min_cost, max_cost) if eligible else 0.0
-        total_score = round(w_cost * c_score + w_review * review_trust_score, 2) if eligible else 0.0
+        comp_val = _comparable_cost(offer, eff_unit)
+        c_score = compute_cost_score(comp_val, min_cost, max_cost) if eligible else 0.0
+        raw_total = w_cost * c_score + w_review * review_trust_score + pref_bonus
+        total_score = round(min(100.0, max(0.0, raw_total)), 2) if eligible else 0.0
 
+        pk = normalize_text(offer.pack_weight_label) or "__default__"
+        pk_min, pk_max, pk_avg = pack_stats.get(pk, (eff_unit, eff_unit, eff_unit))
         savings_vs_mrp = round(max(0.0, offer.mrp - eff_unit), 2)
         savings_pct = round((savings_vs_mrp / offer.mrp) * 100.0, 1) if offer.mrp > 0 else 0.0
-        savings_vs_max = round(max(0.0, max_cost - eff_unit), 2)
+        savings_vs_max = round(max(0.0, pk_max - eff_unit), 2)
+
+        if not _is_offer_in_stock(offer):
+            stock_alert = "Out of stock"
+        elif offer.stock_count is not None and offer.stock_count <= 5:
+            stock_alert = f"Only {offer.stock_count} left"
+        else:
+            stock_alert = ""
 
         scored = ScoredOffer(
             offer=offer,
@@ -305,8 +522,11 @@ def score_product_offers(
             location_adjusted_delivery_days=adj_eta,
             location_shipping_surcharge=surcharge,
             cod_available_at_location=cod_ok,
+            preference_matches=pref_tags,
+            unit_price_label=_compute_unit_price_label(offer, eff_unit),
+            stock_alert=stock_alert,
         )
-        scored.why_reasons = _build_why_reasons(scored, avg_cost, min_cost, fastest_days)
+        scored.why_reasons = _build_why_reasons(scored, pk_avg, pk_min, fastest_days)
         if eligible:
             scored_eligible.append(scored)
         else:
@@ -375,8 +595,10 @@ def score_product_offers(
         site_name = site_info.name if site_info else site_id
         site_offers = offers_by_site.get(site_id, [])
         site_eligible = [s for s in site_offers if not s.filtered_out]
-        site_in_stock = [s for s in site_offers if s.offer.in_stock]
-        site_deliverable = [s for s in site_offers if s.is_deliverable and s.offer.in_stock]
+        site_in_stock = [s for s in site_offers if _is_offer_in_stock(s.offer)]
+        site_deliverable = [
+            s for s in site_offers if s.is_deliverable and _is_offer_in_stock(s.offer)
+        ]
 
         if site_eligible:
             top_site_offer = site_eligible[0]

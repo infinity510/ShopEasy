@@ -38,6 +38,7 @@ def _make_offer(
     delivery_days: int = 2,
     return_days: int = 7,
     in_stock: bool = True,
+    stock_count: int | None = None,
 ) -> DealerOffer:
     return DealerOffer(
         id=offer_id,
@@ -59,6 +60,7 @@ def _make_offer(
         delivery_days=delivery_days,
         return_days=return_days,
         in_stock=in_stock,
+        stock_count=stock_count,
         source_mode="demo",
     )
 
@@ -158,3 +160,205 @@ def test_out_of_stock_and_rating_filters_exclude_ineligible_offers() -> None:
     assert comp.best_overall is not None
     assert comp.best_overall.offer.id == "ok"
     assert [o.filtered_out for o in comp.offers] == [False, True, True]
+
+
+def test_stock_alert_only_appears_for_limited_or_out_of_stock_offers() -> None:
+    query = ProductQuery(name="Test Phone")
+    abundant = _make_offer("abundant", listed_price=15000, stock_count=None)
+    high_stock = _make_offer("high", listed_price=15200, stock_count=25)
+    limited = _make_offer("limited", listed_price=14900, stock_count=2)
+    zero_stock = _make_offer("zero", listed_price=14000, stock_count=0)
+
+    comp = score_product_offers(
+        query,
+        "Test Phone",
+        [abundant, high_stock, limited, zero_stock],
+        ["flipkart"],
+        _site_map(),
+        ScoringWeights(),
+        ComparisonFilters(in_stock_only=True),
+    )
+    alerts = {item.offer.id: item.stock_alert for item in comp.offers}
+    filtered = {item.offer.id: item.filtered_out for item in comp.offers}
+
+    assert alerts["abundant"] == ""
+    assert alerts["high"] == ""
+    assert alerts["limited"] == "Only 2 left"
+    assert alerts["zero"] == "Out of stock"
+    assert filtered["limited"] is False
+    assert filtered["zero"] is True
+
+
+def test_pack_weight_filtering_and_per_pack_savings_prevent_cross_weight_inflation() -> None:
+    one_kg_a = _make_offer("rice_1kg_a", listed_price=149, product_rating=4.5).model_copy(
+        update={
+            "product_key": "india_gate_1kg",
+            "pack_weight_label": "1 kg",
+            "pack_weight_grams": 1000.0,
+            "mrp": 210.0,
+        }
+    )
+    one_kg_b = _make_offer("rice_1kg_b", site_id="bigbasket", site_name="BigBasket", listed_price=205, product_rating=4.6).model_copy(
+        update={
+            "product_key": "india_gate_1kg",
+            "pack_weight_label": "1 kg",
+            "pack_weight_grams": 1000.0,
+            "mrp": 245.0,
+        }
+    )
+    five_kg = _make_offer("rice_5kg", site_id="amazon_in", site_name="Amazon.in", listed_price=984, product_rating=4.6).model_copy(
+        update={
+            "product_key": "india_gate_5kg",
+            "pack_weight_label": "5 kg",
+            "pack_weight_grams": 5000.0,
+            "mrp": 1150.0,
+        }
+    )
+
+    # Selecting "1 kg" excludes the 5 kg bag and computes savings strictly against 1 kg (205 - 149 = ₹56)
+    comp_1kg = score_product_offers(
+        ProductQuery(name="basmati rice", preferences={"weight": "1 kg"}),
+        "Basmati Rice",
+        [one_kg_a, one_kg_b, five_kg],
+        ["flipkart", "bigbasket", "amazon_in"],
+        _site_map(),
+        ScoringWeights(),
+        ComparisonFilters(),
+    )
+    by_id = {s.offer.id: s for s in comp_1kg.offers}
+    assert by_id["rice_5kg"].filtered_out is True
+    assert "5 kg" in by_id["rice_5kg"].filter_reason
+    assert by_id["rice_1kg_a"].savings_vs_max_offer == 56.0
+
+    # Even with "Any" weight selected, 1 kg savings only compare against 1 kg max (never 984 - 149 = ₹835)
+    comp_any = score_product_offers(
+        ProductQuery(name="basmati rice"),
+        "Basmati Rice",
+        [one_kg_a, one_kg_b, five_kg],
+        ["flipkart", "bigbasket", "amazon_in"],
+        _site_map(),
+        ScoringWeights(),
+        ComparisonFilters(),
+    )
+    any_by_id = {s.offer.id: s for s in comp_any.offers}
+    assert any_by_id["rice_5kg"].filtered_out is False
+    assert any_by_id["rice_1kg_a"].savings_vs_max_offer == 56.0
+    assert any_by_id["rice_5kg"].savings_vs_max_offer == 0.0
+
+
+def test_pack_weight_relaxes_when_unavailable_or_rare() -> None:
+    o_1kg_a = DealerOffer(
+        id="besan_1kg_a",
+        product_key="besan_1kg",
+        product_title="Tata Sampann 100% Chana Dal Fine Besan (1 kg)",
+        brand="Tata Sampann",
+        pack_weight_label="1 kg",
+        pack_weight_grams=1000,
+        site_id="flipkart",
+        site_name="Flipkart",
+        dealer_name="SuperComNet",
+        mrp=175.0,
+        listed_price=125.0,
+        product_rating=4.5,
+        product_review_count=5000,
+        source_mode="demo",
+    )
+    o_1kg_b = DealerOffer(
+        id="besan_1kg_b",
+        product_key="besan_1kg",
+        product_title="Tata Sampann 100% Chana Dal Fine Besan (1 kg)",
+        brand="Tata Sampann",
+        pack_weight_label="1 kg",
+        pack_weight_grams=1000,
+        site_id="bigbasket",
+        site_name="BigBasket",
+        dealer_name="BigBasket Express",
+        mrp=175.0,
+        listed_price=135.0,
+        product_rating=4.6,
+        product_review_count=4000,
+        source_mode="demo",
+    )
+    o_5kg = DealerOffer(
+        id="besan_5kg",
+        product_key="besan_5kg",
+        product_title="Rajdhani Besan (5 kg)",
+        brand="Rajdhani",
+        pack_weight_label="5 kg",
+        pack_weight_grams=5000,
+        site_id="amazon_in",
+        site_name="Amazon.in",
+        dealer_name="More Retail",
+        mrp=750.0,
+        listed_price=580.0,
+        product_rating=4.4,
+        product_review_count=1200,
+        source_mode="demo",
+    )
+
+    # Case 1: Requested 500 g is unavailable -> relax automatically so 1 kg and 5 kg remain eligible
+    comp_missing = score_product_offers(
+        ProductQuery(name="besan", preferences={"weight": "500 g"}, variant="500 g"),
+        "Besan",
+        [o_1kg_a, o_1kg_b, o_5kg],
+        ["flipkart", "bigbasket", "amazon_in"],
+        _site_map(),
+        ScoringWeights(),
+        ComparisonFilters(),
+    )
+    assert comp_missing.eligible_offers == 3
+    assert all(not s.filtered_out for s in comp_missing.offers)
+    assert any("showing available pack weights" in w for w in comp_missing.warnings)
+
+    # Case 2: Only 1 of 3 weighted stores lists 500 g -> keep all available pack weights eligible
+    o_500g_only = DealerOffer(
+        id="besan_500g_c",
+        product_key="besan_500g",
+        product_title="Tata Sampann 100% Chana Dal Fine Besan (500 g)",
+        brand="Tata Sampann",
+        pack_weight_label="500 g",
+        pack_weight_grams=500,
+        site_id="amazon_in",
+        site_name="Amazon.in",
+        dealer_name="More Retail",
+        mrp=95.0,
+        listed_price=72.0,
+        product_rating=4.5,
+        product_review_count=2000,
+        source_mode="demo",
+    )
+    comp_rare = score_product_offers(
+        ProductQuery(name="besan", preferences={"weight": "500 g"}, variant="500 g"),
+        "Besan",
+        [o_1kg_a, o_1kg_b, o_500g_only],
+        ["flipkart", "bigbasket", "amazon_in"],
+        _site_map(),
+        ScoringWeights(),
+        ComparisonFilters(),
+    )
+    assert comp_rare.eligible_offers == 3
+    assert all(not s.filtered_out for s in comp_rare.offers)
+    assert any("showing all available pack weights" in w for w in comp_rare.warnings)
+
+
+def test_waive_small_order_fee_only_waives_quick_commerce_fee() -> None:
+    qc_offer = _make_offer("qc1", site_id="blinkit", site_name="Blinkit", listed_price=115.0, shipping_fee=15.0)
+    heavy_ship_offer = _make_offer("sh1", site_id="snapdeal", site_name="Snapdeal", listed_price=100.0, shipping_fee=99.0)
+
+    assert compute_effective_unit_cost(qc_offer, apply_bank_discount=True, waive_small_order_fee=False) == 130.0
+    assert compute_effective_unit_cost(qc_offer, apply_bank_discount=True, waive_small_order_fee=True) == 115.0
+    # Shipping > ₹49 is not waived
+    assert compute_effective_unit_cost(heavy_ship_offer, apply_bank_discount=True, waive_small_order_fee=True) == 199.0
+
+    comp = score_product_offers(
+        ProductQuery(name="test_phone"),
+        "Test Item",
+        [qc_offer, heavy_ship_offer],
+        ["blinkit", "snapdeal"],
+        _site_map(),
+        ScoringWeights(waive_small_order_fee=True),
+        ComparisonFilters(),
+    )
+    by_id = {s.offer.id: s for s in comp.offers}
+    assert by_id["qc1"].effective_unit_cost == 115.0
+    assert by_id["sh1"].effective_unit_cost == 199.0

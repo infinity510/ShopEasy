@@ -5,6 +5,7 @@ from __future__ import annotations
 import ipaddress
 import re
 from dataclasses import dataclass
+from difflib import SequenceMatcher
 from typing import Any, Optional
 
 import httpx
@@ -31,33 +32,73 @@ _KNOWN_CITIES: dict[str, tuple[str, str, str, str, str]] = {
     "gurgaon": ("122001", "Gurugram", "Delhi NCR", "metro", "north"),
     "gurugram": ("122001", "Gurugram", "Delhi NCR", "metro", "north"),
     "noida": ("201301", "Noida", "Delhi NCR", "metro", "north"),
+    "faridabad": ("121001", "Faridabad", "Delhi NCR", "metro", "north"),
+    "ghaziabad": ("201001", "Ghaziabad", "Delhi NCR", "metro", "north"),
     "mumbai": ("400001", "Mumbai", "Maharashtra", "metro", "west"),
+    "bombay": ("400001", "Mumbai", "Maharashtra", "metro", "west"),
     "thane": ("400601", "Thane", "Maharashtra", "metro", "west"),
     "navi mumbai": ("400703", "Navi Mumbai", "Maharashtra", "metro", "west"),
     "pune": ("411001", "Pune", "Maharashtra", "metro", "west"),
+    "poona": ("411001", "Pune", "Maharashtra", "metro", "west"),
     "bengaluru": ("560001", "Bengaluru", "Karnataka", "metro", "south"),
     "bangalore": ("560001", "Bengaluru", "Karnataka", "metro", "south"),
     "hyderabad": ("500001", "Hyderabad", "Telangana", "metro", "south"),
+    "secunderabad": ("500003", "Secunderabad", "Telangana", "metro", "south"),
     "chennai": ("600001", "Chennai", "Tamil Nadu", "metro", "south"),
+    "madras": ("600001", "Chennai", "Tamil Nadu", "metro", "south"),
     "kolkata": ("700001", "Kolkata", "West Bengal", "metro", "east"),
+    "calcutta": ("700001", "Kolkata", "West Bengal", "metro", "east"),
     "ahmedabad": ("380001", "Ahmedabad", "Gujarat", "metro", "west"),
     "surat": ("395001", "Surat", "Gujarat", "tier2", "west"),
     "vadodara": ("390001", "Vadodara", "Gujarat", "tier2", "west"),
+    "baroda": ("390001", "Vadodara", "Gujarat", "tier2", "west"),
     "jaipur": ("302001", "Jaipur", "Rajasthan", "tier2", "north"),
+    "udaipur": ("313001", "Udaipur", "Rajasthan", "tier2", "north"),
+    "jodhpur": ("342001", "Jodhpur", "Rajasthan", "tier2", "north"),
     "lucknow": ("226001", "Lucknow", "Uttar Pradesh", "tier2", "north"),
+    "kanpur": ("208001", "Kanpur", "Uttar Pradesh", "tier2", "north"),
+    "varanasi": ("221001", "Varanasi", "Uttar Pradesh", "tier2", "north"),
+    "agra": ("282001", "Agra", "Uttar Pradesh", "tier2", "north"),
+    "dehradun": ("248001", "Dehradun", "Uttarakhand", "tier2", "north"),
     "chandigarh": ("160001", "Chandigarh", "Chandigarh", "tier2", "north"),
+    "ludhiana": ("141001", "Ludhiana", "Punjab", "tier2", "north"),
+    "amritsar": ("143001", "Amritsar", "Punjab", "tier2", "north"),
     "indore": ("452001", "Indore", "Madhya Pradesh", "tier2", "central"),
     "bhopal": ("462001", "Bhopal", "Madhya Pradesh", "tier2", "central"),
     "kochi": ("682001", "Kochi", "Kerala", "tier2", "south"),
+    "cochin": ("682001", "Kochi", "Kerala", "tier2", "south"),
+    "thiruvananthapuram": ("695001", "Thiruvananthapuram", "Kerala", "tier2", "south"),
+    "trivandrum": ("695001", "Thiruvananthapuram", "Kerala", "tier2", "south"),
     "coimbatore": ("641001", "Coimbatore", "Tamil Nadu", "tier2", "south"),
+    "madurai": ("625001", "Madurai", "Tamil Nadu", "tier2", "south"),
+    "mysuru": ("570001", "Mysuru", "Karnataka", "tier2", "south"),
+    "mysore": ("570001", "Mysuru", "Karnataka", "tier2", "south"),
+    "mangaluru": ("575001", "Mangaluru", "Karnataka", "tier2", "south"),
+    "mangalore": ("575001", "Mangaluru", "Karnataka", "tier2", "south"),
+    "visakhapatnam": ("530001", "Visakhapatnam", "Andhra Pradesh", "tier2", "south"),
+    "vizag": ("530001", "Visakhapatnam", "Andhra Pradesh", "tier2", "south"),
+    "vijayawada": ("520001", "Vijayawada", "Andhra Pradesh", "tier2", "south"),
+    "puducherry": ("605001", "Puducherry", "Puducherry", "tier2", "south"),
+    "pondicherry": ("605001", "Puducherry", "Puducherry", "tier2", "south"),
     "nagpur": ("440001", "Nagpur", "Maharashtra", "tier2", "west"),
+    "nashik": ("422001", "Nashik", "Maharashtra", "tier2", "west"),
+    "rajkot": ("360001", "Rajkot", "Gujarat", "tier2", "west"),
+    "goa": ("403001", "Panaji (Goa)", "Goa", "tier2", "west"),
+    "panaji": ("403001", "Panaji (Goa)", "Goa", "tier2", "west"),
     "patna": ("800001", "Patna", "Bihar", "tier2", "east"),
+    "ranchi": ("834001", "Ranchi", "Jharkhand", "tier2", "east"),
+    "raipur": ("492001", "Raipur", "Chhattisgarh", "tier2", "central"),
     "bhubaneswar": ("751001", "Bhubaneswar", "Odisha", "tier2", "east"),
     "guwahati": ("781001", "Guwahati", "Assam", "tier2", "northeast"),
     "shillong": ("793001", "Shillong", "Meghalaya", "tier3_remote", "northeast"),
     "imphal": ("795001", "Imphal", "Manipur", "tier3_remote", "northeast"),
+    "agartala": ("799001", "Agartala", "Tripura", "tier3_remote", "northeast"),
+    "aizawl": ("796001", "Aizawl", "Mizoram", "tier3_remote", "northeast"),
+    "kohima": ("797001", "Kohima", "Nagaland", "tier3_remote", "northeast"),
+    "itanagar": ("791111", "Itanagar", "Arunachal Pradesh", "tier3_remote", "northeast"),
     "leh": ("194101", "Leh", "Ladakh", "tier3_remote", "north"),
     "srinagar": ("190001", "Srinagar", "Jammu & Kashmir", "tier3_remote", "north"),
+    "jammu": ("180001", "Jammu", "Jammu & Kashmir", "tier3_remote", "north"),
     "port blair": ("744101", "Port Blair", "Andaman & Nicobar", "tier3_remote", "islands"),
     "gangtok": ("737101", "Gangtok", "Sikkim", "tier3_remote", "northeast"),
     "shimla": ("171001", "Shimla", "Himachal Pradesh", "tier3_remote", "north"),
@@ -124,27 +165,89 @@ _ZONE_LABEL = {
 }
 
 
+def _format_location_label(city: str, pincode: str) -> str:
+    if city and pincode:
+        return f"{city} ({pincode})"
+    return city or pincode or "All India"
+
+
+def _consonant_skeleton(text: str) -> str:
+    return re.sub(r"[aeiou\s\-]+", "", text.lower())
+
+
+_CITY_STOPWORDS = {"india", "city", "town", "village", "near", "pin", "pincode", "code", "of", "in", "the"}
+
+
+def fuzzy_match_city(raw_text: str) -> tuple[Optional[str], float]:
+    """Return (known_city_key, confidence) tolerating typos, phonetic slips, and extra words."""
+    cleaned = re.sub(r"[^a-z\s]+", " ", (raw_text or "").lower())
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    if not cleaned:
+        return None, 0.0
+    if cleaned in _KNOWN_CITIES:
+        return cleaned, 1.0
+
+    q_skel = _consonant_skeleton(cleaned)
+    tokens = [t for t in cleaned.split() if len(t) >= 3 and t not in _CITY_STOPWORDS]
+    filtered_phrase = " ".join(tokens) or cleaned
+    best_key: Optional[str] = None
+    best_score = 0.0
+
+    for key in _KNOWN_CITIES:
+        ratio = SequenceMatcher(None, filtered_phrase, key).ratio()
+        k_skel = _consonant_skeleton(key)
+        skel_ratio = (
+            SequenceMatcher(None, _consonant_skeleton(filtered_phrase), k_skel).ratio()
+            if len(q_skel) >= 3 and len(k_skel) >= 3
+            else 0.0
+        )
+        score = max(ratio, 0.88 * skel_ratio)
+        if len(filtered_phrase) >= 4 and key.startswith(filtered_phrase):
+            score = max(score, 0.86)
+        for tok in tokens:
+            t_ratio = SequenceMatcher(None, tok, key).ratio()
+            t_skel = _consonant_skeleton(tok)
+            t_skel_ratio = (
+                SequenceMatcher(None, t_skel, k_skel).ratio()
+                if len(t_skel) >= 3 and len(k_skel) >= 3
+                else 0.0
+            )
+            score = max(score, 0.94 * max(t_ratio, 0.88 * t_skel_ratio))
+        if score > best_score:
+            best_score = score
+            best_key = key
+
+    if best_score >= 0.72 and best_key:
+        return best_key, round(best_score, 3)
+    return None, round(best_score, 3)
+
+
 def resolve_location(loc: Optional[DeliveryLocation]) -> ResolvedLocation:
-    """Resolve user pincode/city input into a standardized delivery zone & region."""
+    """Resolve user pincode/city input (including typos) into a standardized delivery zone & region."""
     if loc is None:
         return ResolvedLocation("", "", "", "", "metro", "north", "All India (No location set)", False)
 
-    raw_pin = re.sub(r"\D", "", (loc.pincode or "").strip())
+    raw_pin_field = (loc.pincode or "").strip()
     raw_city = (loc.city or "").strip()
-    combined = f"{raw_city} {raw_pin}".strip()
+    combined = f"{raw_city} {raw_pin_field}".strip()
 
-    if not raw_pin and not raw_city:
+    raw_pin = _extract_valid_indian_pin(raw_pin_field) or _extract_valid_indian_pin(raw_city)
+    if not raw_pin:
+        digits_only = re.sub(r"\D", "", raw_pin_field)
+        if len(digits_only) == 6:
+            raw_pin = digits_only
+
+    if not raw_pin and not raw_city and not raw_pin_field:
         return ResolvedLocation("", "", "", "", "metro", "north", "All India (No location set)", False)
 
-    # Check if user typed a city name inside pincode box or vice versa
-    text_candidate = (raw_city or (loc.pincode or "")).strip().lower()
-    if not raw_pin and text_candidate:
-        extracted_digits = re.sub(r"\D", "", text_candidate)
-        if len(extracted_digits) == 6:
-            raw_pin = extracted_digits
+    # Extract alphabetical city text from either city field or pincode field (when user types a city there)
+    alpha_source = raw_city or re.sub(r"\d+", " ", raw_pin_field)
+    text_candidate = re.sub(r"[^a-z\s]+", " ", alpha_source.lower())
+    text_candidate = re.sub(r"\s+", " ", text_candidate).strip()
 
-    if text_candidate in _KNOWN_CITIES:
-        default_pin, cname, state, zone, region = _KNOWN_CITIES[text_candidate]
+    matched_city_key, match_conf = fuzzy_match_city(text_candidate)
+    if matched_city_key and match_conf >= 0.70:
+        default_pin, cname, state, zone, region = _KNOWN_CITIES[matched_city_key]
         pin = raw_pin[:6] if len(raw_pin) == 6 else default_pin
         return ResolvedLocation(
             raw_input=combined,
@@ -153,7 +256,7 @@ def resolve_location(loc: Optional[DeliveryLocation]) -> ResolvedLocation:
             state=state,
             zone=zone,
             region=region,
-            label=f"{cname} ({pin}) · {_ZONE_LABEL[zone]}",
+            label=_format_location_label(cname, pin),
             is_specified=True,
         )
 
@@ -168,12 +271,12 @@ def resolve_location(loc: Optional[DeliveryLocation]) -> ResolvedLocation:
                     state=state,
                     zone=zone,
                     region=region,
-                    label=f"{raw_city or cname} ({pin6}) · {_ZONE_LABEL[zone]}",
+                    label=_format_location_label(raw_city or cname, pin6),
                     is_specified=True,
                 )
         first = pin6[0]
         rname, region = _PIN_FIRST_DIGIT_REGION.get(first, ("India", "central"))
-        # Non-metro arbitrary pincodes default to tier2 if ending <=050 else tier3_remote for realistic variance
+        # Non-metro arbitrary pincodes default to tier2 if ending <=200 else tier3_remote for realistic variance
         zone = "tier2" if int(pin6[3:]) <= 200 else "tier3_remote"
         display_city = raw_city or rname
         return ResolvedLocation(
@@ -183,19 +286,21 @@ def resolve_location(loc: Optional[DeliveryLocation]) -> ResolvedLocation:
             state=rname,
             zone=zone,
             region=region,
-            label=f"{display_city} ({pin6}) · {_ZONE_LABEL[zone]}",
+            label=_format_location_label(display_city, pin6),
             is_specified=True,
         )
 
     # Partial / unrecognized city text
+    fallback_city = raw_city or re.sub(r"\d+", "", raw_pin_field).strip() or "Custom Location"
+    partial_digits = re.sub(r"\D", "", raw_pin_field)
     return ResolvedLocation(
         raw_input=combined,
-        pincode=raw_pin,
-        city=raw_city or "Custom Location",
+        pincode=partial_digits,
+        city=fallback_city,
         state="",
         zone="tier2",
         region="central",
-        label=f"{raw_city or raw_pin} · {_ZONE_LABEL['tier2']}",
+        label=_format_location_label(fallback_city, partial_digits),
         is_specified=True,
     )
 
@@ -294,6 +399,9 @@ SITE_COVERAGE_RULES: dict[str, tuple[tuple[str, ...], tuple[str, ...], str]] = {
     "blinkit": (("metro", "tier2"), (), "Metro & Tier-2 cities only"),
     "swiggy_instamart": (("metro", "tier2"), (), "Metro & Tier-2 cities only"),
     "bigbasket": (("metro", "tier2"), (), "Metro & Tier-2 cities only"),
+    "milkbasket": (("metro", "tier2"), (), "Metro & Tier-2 cities (Morning 7 AM delivery)"),
+    "dmart_ready": (("metro", "tier2"), (), "Metro & Tier-2 cities only"),
+    "country_delight": (("metro", "tier2"), (), "Metro & Tier-2 cities (Morning dairy & staples)"),
     "croma": (("metro", "tier2"), (), "Metro & Tier-2 cities only"),
     "reliance_digital": (("metro", "tier2"), (), "Metro & Tier-2 cities only"),
     "tata_cliq": (("metro", "tier2"), (), "Metro & Tier-2 cities only"),
@@ -301,6 +409,7 @@ SITE_COVERAGE_RULES: dict[str, tuple[tuple[str, ...], tuple[str, ...], str]] = {
 }
 
 _QUICK_COMMERCE_IDS = {"zepto", "blinkit", "swiggy_instamart", "bigbasket"}
+_MORNING_DELIVERY_IDS = {"milkbasket", "country_delight"}
 
 
 def get_site_coverage(site_id: str) -> tuple[list[str], list[str]]:
@@ -334,7 +443,27 @@ def evaluate_site_serviceability(
 
     if site_id in _QUICK_COMMERCE_IDS:
         return True, ("10–30 min delivery" if location.zone == "metro" else "Same-day / 1d")
+    if site_id in _MORNING_DELIVERY_IDS:
+        return True, "7 AM morning delivery"
+    if site_id == "dmart_ready":
+        return True, "Same-day / next-day slot"
     return True, f"Delivers to {location.city}"
+
+
+def evaluate_site_category_compatibility(
+    supported_categories: list[str],
+    requested_categories: list[str],
+    is_custom: bool = False,
+) -> tuple[bool, str]:
+    """Return whether a website sells at least one of the requested product categories."""
+    cleaned_req = [c.strip() for c in requested_categories if c and c.strip()]
+    specific_req = [c for c in cleaned_req if c != "general"]
+    if is_custom or not supported_categories or not specific_req:
+        return True, ""
+    supported_set = set(supported_categories)
+    if any(cat in supported_set for cat in specific_req):
+        return True, ""
+    return False, "Store does not carry selected product category"
 
 
 _PIN_LOOKUP_CACHE: dict[str, tuple[str, str, str, str]] = {}
@@ -392,7 +521,7 @@ async def resolve_pincode_async(
             state=state,
             zone=zone,
             region=region,
-            label=f"{city} ({pin6}) · {_ZONE_LABEL[zone]}",
+            label=_format_location_label(city, pin6),
             is_specified=True,
         )
 
@@ -427,7 +556,7 @@ async def resolve_pincode_async(
                             state=state,
                             zone=zone,
                             region=region,
-                            label=f"{city} ({pin6}) · {_ZONE_LABEL[zone]}",
+                            label=_format_location_label(city, pin6),
                             is_specified=True,
                         )
     except Exception:
@@ -575,11 +704,100 @@ async def detect_location(
             "zone": "",
             "label": "All India",
             "message": (
-                "Detected network location is outside India. Please enter a 6-digit Indian PIN code."
+                "Detected network location is outside India. Please enter a 6-digit Indian PIN code or city name."
                 if outside_india
-                else "Could not auto-detect location. Please enter your 6-digit PIN code."
+                else "Could not auto-detect location. Please enter a 6-digit PIN code or city name."
             ),
         }
     finally:
         if own_client:
             await client.aclose()
+
+
+async def resolve_location_smart_async(
+    query: str = "",
+    pincode: str = "",
+    city: str = "",
+    db: Optional[Any] = None,
+    location_http_client: Optional[httpx.AsyncClient] = None,
+    llm_http_client: Optional[httpx.AsyncClient] = None,
+) -> tuple[ResolvedLocation, dict[str, Any]]:
+    """
+    Resolve either an Indian 6-digit PIN code or a city name (tolerating typos),
+    using deterministic closest-match + India Post + optional Free LLM agent fallback.
+    """
+    combined = (query or "").strip() or f"{city} {pincode}".strip()
+    if not combined:
+        return resolve_location(None), {"corrected_from": "", "provider": "none"}
+
+    pin6 = _extract_valid_indian_pin(pincode) or _extract_valid_indian_pin(combined)
+    alpha_only = re.sub(r"[^a-z\s]+", " ", (city or combined).lower())
+    alpha_only = re.sub(r"\s+", " ", alpha_only).strip()
+
+    if pin6 and not alpha_only:
+        resolved = await resolve_pincode_async(pin6, http_client=location_http_client)
+        return resolved, {"corrected_from": "", "provider": "pincode"}
+
+    if pin6 and alpha_only:
+        base = await resolve_pincode_async(pin6, http_client=location_http_client)
+        fuzzy_key, conf = fuzzy_match_city(alpha_only)
+        resolved = resolve_location(
+            DeliveryLocation(
+                pincode=pin6,
+                city=_KNOWN_CITIES[fuzzy_key][1] if (fuzzy_key and conf >= 0.70) else (base.city or alpha_only.title()),
+            )
+        )
+        return resolved, {"corrected_from": "", "provider": "pincode"}
+
+    # City-name-only input (may include typos or colloquial names)
+    fuzzy_key, conf = fuzzy_match_city(alpha_only)
+    if fuzzy_key and conf >= 0.76:
+        resolved = resolve_location(DeliveryLocation(city=fuzzy_key))
+        corrected_from = (
+            alpha_only if alpha_only != resolved.city.lower() and conf < 1.0 else ""
+        )
+        return resolved, {"corrected_from": corrected_from, "provider": "fuzzy_city"}
+
+    # Try integrated LLM agent when local match is missing or uncertain
+    if db is not None and alpha_only:
+        try:
+            import json
+            from app.assistant import run_free_llm_completion
+
+            prompt = (
+                "Map this Indian location/city input (which may contain typos or nicknames) to the closest Indian city and its main 6-digit PIN code.\n"
+                f"User input: {json.dumps(combined)}\n"
+                'Return ONLY JSON with keys: "city", "pincode". Example: {"city": "Bengaluru", "pincode": "560001"}.'
+            )
+            llm_res = await run_free_llm_completion(
+                db,
+                prompt,
+                "You normalize Indian city names, nicknames, and spelling typos accurately. Reply ONLY valid JSON.",
+                http_client=llm_http_client,
+            )
+            if llm_res and llm_res.get("reply"):
+                cleaned = re.sub(r"```(?:json)?|```", "", llm_res["reply"]).strip()
+                m = re.search(r"\{[\s\S]*\}", cleaned)
+                if m:
+                    cleaned = m.group(0)
+                parsed = json.loads(cleaned)
+                ai_city = str(parsed.get("city") or "").strip()
+                ai_pin = _extract_valid_indian_pin(str(parsed.get("pincode") or ""))
+                if ai_city or ai_pin:
+                    resolved = resolve_location(DeliveryLocation(pincode=ai_pin, city=ai_city))
+                    return resolved, {
+                        "corrected_from": combined if ai_city.lower() != alpha_only else "",
+                        "provider": llm_res.get("provider", "agent"),
+                    }
+        except Exception:
+            pass
+
+    if fuzzy_key:
+        resolved = resolve_location(DeliveryLocation(city=fuzzy_key))
+        return resolved, {
+            "corrected_from": alpha_only if conf < 1.0 else "",
+            "provider": "fuzzy_city",
+        }
+
+    resolved = resolve_location(DeliveryLocation(pincode=pincode, city=city or combined))
+    return resolved, {"corrected_from": "", "provider": "raw"}

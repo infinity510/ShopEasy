@@ -8,13 +8,34 @@ import io
 import json
 import uuid
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Optional
 
-from app.connectors.demo_catalog import DemoCatalogProvider
+import httpx
+
+from app.agent_search import (
+    _fallback_ai_decision,
+    classify_product_category,
+    extract_inline_budget,
+    generate_product_ai_decision,
+    resolve_query_typo_with_llm_agent,
+    verify_and_disambiguate_query_with_ai,
+)
+from app.connectors.demo_catalog import (
+    DemoCatalogProvider,
+    _compact_quick_commerce_query,
+    build_store_search_url,
+    catalog_match_confidence,
+)
 from app.connectors.manual_store import ManualOfferProvider
 from app.connectors.serpapi_shopping import SerpApiShoppingProvider
+from app.connectors.serper_shopping import SerperShoppingProvider
 from app.db import Database
-from app.engine.location import evaluate_site_serviceability, resolve_location
+from app.engine.location import (
+    evaluate_site_category_compatibility,
+    evaluate_site_serviceability,
+    resolve_location,
+)
+from app.engine.matcher import normalize_text, split_core_and_unit_tokens
 from app.engine.optimizer import optimize_basket
 from app.engine.scorer import score_product_offers
 from app.models import (
@@ -23,6 +44,8 @@ from app.models import (
     ComparisonResponse,
     DealerOffer,
     DeliveryLocation,
+    DirectStoreLink,
+    IntentChoice,
     ProductComparison,
     ScoringWeights,
 )
@@ -31,8 +54,15 @@ from app.models import (
 class ComparisonService:
     """Executes multi-site, multi-dealer product comparisons and live rescoring."""
 
-    def __init__(self, db: Database) -> None:
+    def __init__(
+        self,
+        db: Database,
+        llm_http_client: Optional[httpx.AsyncClient] = None,
+        shopping_http_client: Optional[httpx.AsyncClient] = None,
+    ) -> None:
         self.db = db
+        self.llm_http_client = llm_http_client
+        self.shopping_http_client = shopping_http_client
         self.demo_provider = DemoCatalogProvider()
 
     async def compare(self, req: CompareRequest, user_id: str = "guest") -> ComparisonResponse:
@@ -43,7 +73,13 @@ class ComparisonService:
 
         manual_provider = ManualOfferProvider(self.db, user_id=user_id)
         serpapi_key = self.db.get_serpapi_key()
-        live_provider = SerpApiShoppingProvider(serpapi_key) if serpapi_key else None
+        serper_key = self.db.get_serper_key()
+        serpapi_provider = SerpApiShoppingProvider(serpapi_key) if serpapi_key else None
+        serper_provider = (
+            SerperShoppingProvider(serper_key, http_client=self.shopping_http_client)
+            if serper_key
+            else None
+        )
 
         sources_used: set[str] = set()
         global_warnings: list[str] = []
@@ -51,20 +87,44 @@ class ComparisonService:
         resolved_loc = resolve_location(req.location)
 
         async def _evaluate_query(query):
+            parsed_budget, clean_name = extract_inline_budget(query.name)
+            effective_query = query
+            if parsed_budget and query.max_budget is None:
+                effective_query = query.model_copy(update={"name": clean_name, "max_budget": parsed_budget})
+            query_group = (
+                (effective_query.category_group or "").strip()
+                or classify_product_category(effective_query.name)["category_group"]
+            )
+
+            def _is_suggested_site_ok(site_id: str) -> bool:
+                can_ship, _ = evaluate_site_serviceability(site_id, resolved_loc)
+                if not can_ship:
+                    return False
+                site_obj = site_map.get(site_id)
+                if not site_obj:
+                    return False
+                cat_ok, _ = evaluate_site_category_compatibility(
+                    site_obj.supported_categories,
+                    [query_group],
+                    is_custom=site_obj.is_custom,
+                )
+                return cat_ok
             tasks = []
             if req.filters.include_manual:
-                tasks.append(manual_provider.search(query, valid_sites, site_map))
-            if live_provider and req.filters.include_live_api:
-                tasks.append(live_provider.search(query, valid_sites, site_map))
+                tasks.append(manual_provider.search(effective_query, valid_sites, site_map))
+            if serpapi_provider and req.filters.include_live_api:
+                tasks.append(serpapi_provider.search(effective_query, valid_sites, site_map))
+            if serper_provider and req.filters.include_live_api:
+                tasks.append(serper_provider.search(effective_query, valid_sites, site_map))
             if req.filters.include_demo:
-                tasks.append(self.demo_provider.search(query, valid_sites, site_map))
+                tasks.append(self.demo_provider.search(effective_query, valid_sites, site_map))
 
             results = await asyncio.gather(*tasks) if tasks else []
 
             seen_ids: set[str] = set()
             merged_offers: list[DealerOffer] = []
             suggested_sites: list[str] = []
-            matched_title = query.name
+            matched_title = effective_query.name
             demo_warnings: list[str] = []
             other_warnings: list[str] = []
 
@@ -74,10 +134,8 @@ class ComparisonService:
                 if res.source_name == "demo" and (res.offers or res.suggested_sites):
                     matched_title = res.matched_title or matched_title
                 for sid in res.suggested_sites:
-                    if sid not in suggested_sites:
-                        can_ship, _ = evaluate_site_serviceability(sid, resolved_loc)
-                        if can_ship:
-                            suggested_sites.append(sid)
+                    if sid not in suggested_sites and _is_suggested_site_ok(sid):
+                        suggested_sites.append(sid)
                 for offer in res.offers:
                     if offer.id not in seen_ids:
                         seen_ids.add(offer.id)
@@ -87,13 +145,231 @@ class ComparisonService:
                 else:
                     other_warnings.extend(res.warnings)
 
-            # Avoid confusing demo-miss warnings if manual or live offers already matched
-            effective_warnings = list(other_warnings)
-            if not merged_offers:
-                effective_warnings.extend(demo_warnings)
+            # If live Shopping API missed on generic keyword (e.g. 'besan') while catalog found a concrete product,
+            # retry live lookup with the compact catalog product title (e.g. 'Tata Sampann Besan') to get real live quotes.
+            live_provider = serper_provider or serpapi_provider
+            has_live_offers = any(o.source_mode == "live_api" for o in merged_offers)
+            if (
+                live_provider
+                and req.filters.include_live_api
+                and not has_live_offers
+                and matched_title
+            ):
+                compact_live_q = _compact_quick_commerce_query(matched_title)
+                if (
+                    compact_live_q
+                    and compact_live_q.lower() != effective_query.name.strip().lower()
+                    and not matched_title.endswith("similar products)")
+                ):
+                    live_retry = await live_provider.search(
+                        effective_query.model_copy(update={"name": compact_live_q, "variant": ""}),
+                        valid_sites,
+                        site_map,
+                    )
+                    if live_retry.offers:
+                        sources_used.add("live_api")
+                        for offer in live_retry.offers:
+                            if offer.id not in seen_ids:
+                                seen_ids.add(offer.id)
+                                merged_offers.append(offer)
+                    for sid in live_retry.suggested_sites:
+                        if sid not in suggested_sites and _is_suggested_site_ok(sid):
+                            suggested_sites.append(sid)
 
-            return score_product_offers(
-                query=query,
+            # Prefer real Live Store Quotes over static catalog estimates when both cover the same store
+            live_site_ids = {o.site_id for o in merged_offers if o.source_mode == "live_api"}
+            if live_site_ids:
+                merged_offers = [
+                    o for o in merged_offers
+                    if o.source_mode != "demo" or o.site_id not in live_site_ids
+                ]
+
+            # AI relevance guard & disambiguation for single-word / brand-ambiguous / low-confidence matches
+            best_conf, _ = catalog_match_confidence(effective_query.name)
+            q_core, _ = split_core_and_unit_tokens(effective_query.name)
+            demo_offers = [o for o in merged_offers if o.source_mode == "demo"]
+            matched_only_via_brand = bool(
+                demo_offers
+                and q_core
+                and all(
+                    o.brand
+                    and q_core.issubset(set(normalize_text(o.brand).split()))
+                    for o in demo_offers
+                )
+            )
+            intent_choices: list[IntentChoice] = []
+            needs_ai_relevance_check = bool(
+                demo_offers
+                and not effective_query.resolved_intent
+                and not effective_query.category_group
+                and (
+                    best_conf < 0.85
+                    or (len(q_core) == 1 and matched_only_via_brand and not effective_query.preferences)
+                )
+            )
+            if needs_ai_relevance_check:
+                unique_candidates: list[dict[str, str]] = []
+                seen_keys: set[str] = set()
+                for o in demo_offers:
+                    if o.product_key not in seen_keys:
+                        seen_keys.add(o.product_key)
+                        unique_candidates.append(
+                            {"key": o.product_key, "title": o.product_title, "brand": o.brand, "site": o.site_name}
+                        )
+                ai_judge = await verify_and_disambiguate_query_with_ai(
+                    self.db,
+                    effective_query.name,
+                    query_group,
+                    effective_query.resolved_intent,
+                    unique_candidates,
+                    http_client=self.llm_http_client,
+                )
+                if ai_judge:
+                    allowed_keys = set(ai_judge.get("matching_keys") or [])
+                    if ai_judge.get("intended_category_group") and ai_judge["intended_category_group"] != "general":
+                        query_group = ai_judge["intended_category_group"]
+                    intent_choices = [IntentChoice(**opt) for opt in ai_judge.get("intent_options", [])]
+                    if allowed_keys != seen_keys:
+                        merged_offers = [
+                            o for o in merged_offers
+                            if o.source_mode != "demo" or o.product_key in allowed_keys
+                        ]
+                        if query_group.startswith("groceries"):
+                            merged_offers = [
+                                o for o in merged_offers
+                                if not classify_product_category(o.product_title)["category_group"].startswith("electronics")
+                            ]
+                        suggested_sites = [s for s in suggested_sites if _is_suggested_site_ok(s)] if merged_offers else []
+                        if not merged_offers:
+                            matched_title = ai_judge.get("resolved_intent") or effective_query.name
+                    if ai_judge.get("resolved_intent") and not effective_query.resolved_intent:
+                        effective_query = effective_query.model_copy(
+                            update={"resolved_intent": ai_judge["resolved_intent"]}
+                        )
+                    if ai_judge.get("note"):
+                        other_warnings.append(ai_judge["note"])
+
+            # If live lookup missed on an ambiguous or terse query (e.g. 'apple' -> 'fresh apple fruit'),
+            # retry live lookup with the resolved intent phrase while preserving category filters.
+            has_live_offers = any(o.source_mode == "live_api" for o in merged_offers)
+            intent_q = (effective_query.resolved_intent or "").strip()
+            if (
+                live_provider
+                and req.filters.include_live_api
+                and not has_live_offers
+                and intent_q
+                and "_" not in intent_q
+                and intent_q.lower() != effective_query.name.strip().lower()
+            ):
+                live_intent_query = effective_query.model_copy(update={"category_group": query_group})
+                if isinstance(live_provider, SerperShoppingProvider):
+                    intent_retry = await live_provider.search(
+                        live_intent_query,
+                        valid_sites,
+                        site_map,
+                        search_phrase=intent_q,
+                    )
+                else:
+                    intent_retry = await live_provider.search(
+                        live_intent_query.model_copy(update={"name": intent_q, "variant": ""}),
+                        valid_sites,
+                        site_map,
+                    )
+                if intent_retry.offers:
+                    sources_used.add("live_api")
+                    for offer in intent_retry.offers:
+                        if offer.id not in seen_ids:
+                            seen_ids.add(offer.id)
+                            merged_offers.append(offer)
+                    live_site_ids = {o.site_id for o in merged_offers if o.source_mode == "live_api"}
+                    merged_offers = [
+                        o for o in merged_offers
+                        if o.source_mode != "demo" or o.site_id not in live_site_ids
+                    ]
+                    if merged_offers and matched_title == effective_query.name:
+                        matched_title = intent_q
+                for sid in intent_retry.suggested_sites:
+                    if sid not in suggested_sites and _is_suggested_site_ok(sid):
+                        suggested_sites.append(sid)
+
+            if (
+                req.filters.include_demo
+                and not merged_offers
+                and best_conf < 0.60
+            ):
+                corrected = await resolve_query_typo_with_llm_agent(
+                    self.db, effective_query.name, http_client=self.llm_http_client
+                )
+                if corrected and corrected.strip().lower() != effective_query.name.strip().lower():
+                    corr_group = classify_product_category(corrected)["category_group"]
+                    same_domain = (
+                        query_group == "general"
+                        or corr_group == "general"
+                        or corr_group.split("_")[0] == query_group.split("_")[0]
+                    )
+                    if same_domain:
+                        alt_query = effective_query.model_copy(update={"name": corrected})
+                        alt_res = await self.demo_provider.search(alt_query, valid_sites, site_map)
+                        if alt_res.offers or alt_res.suggested_sites:
+                            sources_used.add("demo")
+                            matched_title = alt_res.matched_title or corrected
+                            for sid in alt_res.suggested_sites:
+                                if sid not in suggested_sites and _is_suggested_site_ok(sid):
+                                    suggested_sites.append(sid)
+                            for offer in alt_res.offers:
+                                if offer.id not in seen_ids:
+                                    seen_ids.add(offer.id)
+                                    merged_offers.append(offer)
+                            other_warnings.append(f"AI closest match for '{query.name}' → '{corrected}'.")
+
+            direct_links: list[DirectStoreLink] = []
+            if not merged_offers:
+                link_sites = [sid for sid in valid_sites if _is_suggested_site_ok(sid)]
+                if not link_sites:
+                    link_sites = [sid for sid in suggested_sites if _is_suggested_site_ok(sid)]
+                if not link_sites:
+                    link_sites = [sid for sid in site_map if _is_suggested_site_ok(sid)][:8]
+                candidate_phrase = (effective_query.resolved_intent or "").strip()
+                if (
+                    not candidate_phrase
+                    or "_" in candidate_phrase
+                    or "(" in candidate_phrase
+                ):
+                    candidate_phrase = effective_query.name
+                for sid in link_sites:
+                    site_obj = site_map.get(sid)
+                    if not site_obj:
+                        continue
+                    store_url = build_store_search_url(sid, candidate_phrase, query_group)
+                    if not store_url and site_obj.domain:
+                        store_url = f"https://{site_obj.domain}"
+                    if store_url:
+                        direct_links.append(
+                            DirectStoreLink(site_id=sid, site_name=site_obj.name, url=store_url)
+                        )
+
+            def _is_redundant_no_match_warning(msg: str) -> bool:
+                low = msg.lower()
+                return (
+                    low.startswith("live store lookup is temporarily unavailable")
+                    or "but none matched your currently selected stores." in low
+                    or low.startswith("no matching products found for ")
+                )
+
+            has_direct_fallback = bool(direct_links or suggested_sites)
+            effective_warnings = [
+                w
+                for w in other_warnings
+                if not ((merged_offers or has_direct_fallback) and _is_redundant_no_match_warning(w))
+            ]
+            for dw in demo_warnings:
+                if dw.startswith("Showing closest match"):
+                    effective_warnings.append(dw)
+                elif not merged_offers and not (has_direct_fallback and _is_redundant_no_match_warning(dw)):
+                    effective_warnings.append(dw)
+
+            comp = score_product_offers(
+                query=effective_query,
                 matched_catalog_name=matched_title,
                 offers=merged_offers,
                 selected_sites=valid_sites,
@@ -104,6 +380,12 @@ class ComparisonService:
                 location=req.location,
                 suggested_sites=suggested_sites,
             )
+            comp.intent_choices = intent_choices
+            comp.direct_store_links = direct_links
+            comp.ai_decision = await generate_product_ai_decision(
+                self.db, comp, resolved_loc.label, http_client=self.llm_http_client
+            )
+            return comp
 
         comparisons = list(await asyncio.gather(*(_evaluate_query(q) for q in req.products)))
 
@@ -153,24 +435,24 @@ class ComparisonService:
         recomputed: list[ProductComparison] = []
         for prod in prev.products:
             raw_offers = [s.offer for s in prod.offers]
-            recomputed.append(
-                score_product_offers(
-                    query=prod.query,
-                    matched_catalog_name=prod.matched_catalog_name,
-                    offers=raw_offers,
-                    selected_sites=prev.selected_sites,
-                    site_map=site_map,
-                    weights=weights,
-                    filters=filters,
-                    warnings=[],
-                    location=active_location,
-                    suggested_sites=[
-                        sid
-                        for sid in prod.suggested_sites
-                        if evaluate_site_serviceability(sid, resolved_loc)[0]
-                    ],
-                )
+            comp = score_product_offers(
+                query=prod.query,
+                matched_catalog_name=prod.matched_catalog_name,
+                offers=raw_offers,
+                selected_sites=prev.selected_sites,
+                site_map=site_map,
+                weights=weights,
+                filters=filters,
+                warnings=[],
+                location=active_location,
+                suggested_sites=[
+                    sid
+                    for sid in prod.suggested_sites
+                    if evaluate_site_serviceability(sid, resolved_loc)[0]
+                ],
             )
+            comp.ai_decision = _fallback_ai_decision(comp, resolved_loc.label)
+            recomputed.append(comp)
 
         strategies = optimize_basket(recomputed, prev.selected_sites, site_map)
         updated = prev.model_copy(

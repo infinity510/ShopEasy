@@ -296,9 +296,25 @@ class Database:
                 location = json.loads(prefs["location"])
             except json.JSONDecodeError:
                 location = {}
+        default_sites: list[str] = []
+        if "default_sites" in prefs:
+            try:
+                loaded_sites = json.loads(prefs["default_sites"])
+                if isinstance(loaded_sites, list):
+                    default_sites = [str(s).strip() for s in loaded_sites if str(s).strip()]
+            except json.JSONDecodeError:
+                default_sites = []
+        priority_preset = prefs.get("priority_preset", "balanced")
+        if priority_preset not in ("balanced", "budget", "trust"):
+            priority_preset = "balanced"
+        apply_bank_raw = prefs.get("apply_bank_discount", "1")
+        apply_bank_discount = str(apply_bank_raw).lower() not in ("0", "false", "no")
         return {
             "location": location,
-            "currency": prefs.get("currency") or self.get_setting("currency", DEFAULT_CURRENCY),
+            "default_sites": default_sites,
+            "priority_preset": priority_preset,
+            "apply_bank_discount": apply_bank_discount,
+            "currency": DEFAULT_CURRENCY,
         }
 
     def set_user_preference(self, user_id: str, key: str, value: str) -> None:
@@ -501,7 +517,10 @@ class Database:
             conn.execute("DELETE FROM settings WHERE key = ?", (key,))
 
     def get_serpapi_key(self) -> str:
-        return self.get_setting("serpapi_key") or os.environ.get("SERPAPI_KEY", "")
+        return (self.get_setting("serpapi_key") or os.environ.get("SERPAPI_KEY", "")).strip()
+
+    def get_serper_key(self) -> str:
+        return (self.get_setting("serper_key") or os.environ.get("SERPER_API_KEY", "")).strip()
 
     def get_google_oauth_config(self) -> tuple[str, str]:
         client_id = self.get_setting("google_client_id") or os.environ.get("GOOGLE_CLIENT_ID", "")
@@ -515,6 +534,9 @@ class Database:
             self.get_setting("gemini_api_key") or os.environ.get("GEMINI_API_KEY", "")
         ).strip()
         groq_key = (self.get_setting("groq_api_key") or os.environ.get("GROQ_API_KEY", "")).strip()
+        openrouter_key = (
+            self.get_setting("openrouter_api_key") or os.environ.get("OPENROUTER_API_KEY", "")
+        ).strip()
         ollama_url = (
             self.get_setting("ollama_url") or os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434")
         ).strip()
@@ -524,6 +546,7 @@ class Database:
         return {
             "gemini_api_key": gemini_key,
             "groq_api_key": groq_key,
+            "openrouter_api_key": openrouter_key,
             "ollama_url": ollama_url,
             "ollama_model": ollama_model,
         }
@@ -531,6 +554,8 @@ class Database:
     def get_public_settings(self) -> dict[str, Any]:
         key = self.get_serpapi_key()
         masked = f"••••{key[-4:]}" if len(key) >= 4 else ("••••" if key else "")
+        serper_key = self.get_serper_key()
+        serper_masked = f"••••{serper_key[-4:]}" if len(serper_key) >= 4 else ("••••" if serper_key else "")
         google_id, google_secret = self.get_google_oauth_config()
         masked_secret = (
             f"••••{google_secret[-4:]}"
@@ -540,10 +565,13 @@ class Database:
         llm = self.get_llm_config()
         gk = llm["gemini_api_key"]
         qk = llm["groq_api_key"]
+        ok = llm["openrouter_api_key"]
         return {
-            "currency": self.get_setting("currency", DEFAULT_CURRENCY),
+            "currency": DEFAULT_CURRENCY,
             "has_serpapi_key": bool(key),
             "serpapi_key_masked": masked,
+            "has_serper_key": bool(serper_key),
+            "serper_key_masked": serper_masked,
             "google_oauth_configured": bool(google_id and google_secret),
             "google_gis_configured": bool(google_id),
             "google_client_id": google_id,
@@ -552,6 +580,8 @@ class Database:
             "gemini_key_masked": f"••••{gk[-4:]}" if len(gk) >= 4 else ("••••" if gk else ""),
             "has_groq_key": bool(qk),
             "groq_key_masked": f"••••{qk[-4:]}" if len(qk) >= 4 else ("••••" if qk else ""),
+            "has_openrouter_key": bool(ok),
+            "openrouter_key_masked": f"••••{ok[-4:]}" if len(ok) >= 4 else ("••••" if ok else ""),
             "ollama_model": llm["ollama_model"],
         }
 

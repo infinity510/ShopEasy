@@ -1,20 +1,20 @@
-import { renderAuthHeader } from "./components/authModal.js";
-import { renderBasketOptimizer } from "./components/basketOptimizer.js";
-import { renderChatWidget } from "./components/chatWidget.js";
-import { renderCompareTray, renderSideCompareModal } from "./components/compareDrawer.js";
-import { openCustomOfferModal } from "./components/customOfferModal.js";
-import { renderDealDetailsPage } from "./components/dealDetails.js";
-import { renderDealerMatrix } from "./components/dealerMatrix.js";
-import { renderFilterBar } from "./components/filterBar.js";
+import { renderAuthHeader } from "./components/authModal.js?v=20261218i";
+import { renderBasketOptimizer } from "./components/basketOptimizer.js?v=20261218i";
+import { renderCategoryOptionsPage } from "./components/categoryOptions.js?v=20261218i";
+import { renderChatWidget } from "./components/chatWidget.js?v=20261218i";
+import { renderCompareTray, renderSideCompareModal } from "./components/compareDrawer.js?v=20261218i";
+import { renderDealDetailsPage } from "./components/dealDetails.js?v=20261218i";
+import { renderDealerMatrix } from "./components/dealerMatrix.js?v=20261218i";
+import { renderFilterBar } from "./components/filterBar.js?v=20261218i";
 import {
   formatLocationHelper,
   formatLocationStatus,
   renderSearchPage,
-} from "./components/productQueue.js";
-import { openSavedListsModal, openSettingsModal } from "./components/settingsModal.js";
-import { renderSitesPage } from "./components/siteSelector.js";
-import { renderWinnerSummary } from "./components/winnerSummary.js";
-import { apiFetch, escapeHtml, formatMoney, showToast } from "./utils.js";
+} from "./components/productQueue.js?v=20261218i";
+import { openSavedListsModal, openSettingsModal } from "./components/settingsModal.js?v=20261218i";
+import { renderSitesPage } from "./components/siteSelector.js?v=20261218i";
+import { renderWinnerSummary } from "./components/winnerSummary.js?v=20261218i";
+import { apiFetch, escapeHtml, formatMoney, showToast } from "./utils.js?v=20261218i";
 
 function defaultFilters() {
   return {
@@ -51,13 +51,14 @@ const state = {
   selectedSites: [],
   userDisabledSites: new Set(),
   showAddSiteForm: false,
-  showUnavailableSites: false,
   showFiltersDrawer: false,
   showCustomPrice: false,
   basketExpanded: false,
   matrixViewTab: "dealers",
   settings: {},
   sitesLocationKey: "__init__",
+  productCategories: [],
+  productCategoriesQuerySig: "",
   chat: {
     open: false,
     loading: false,
@@ -71,10 +72,18 @@ const state = {
     ],
   },
   location: { city: "", pincode: "" },
-  locationMeta: { source: "none", label: "" },
+  locationMeta: { source: "none", label: "", corrected_from: "" },
+  locationInputDraft: "",
+  explicitAllIndia: false,
   locationDirty: false,
   hasSavedLocationPref: false,
   isDetectingLocation: false,
+  preferences: {
+    location: {},
+    default_sites: [],
+    priority_preset: "balanced",
+    apply_bank_discount: true,
+  },
   products: [],
   sampleBaskets: [],
   weights: {
@@ -82,6 +91,7 @@ const state = {
     review_weight: 0.5,
     product_vs_dealer_split: 0.6,
     apply_bank_discount: true,
+    waive_small_order_fee: false,
   },
   filters: defaultFilters(),
   currency: "INR",
@@ -90,6 +100,8 @@ const state = {
   comparison: null,
   activeProductIdx: 0,
   selectedOfferId: null,
+  optionSteps: [],
+  activeOptionStepIdx: 0,
   tableSiteFilter: "all",
   tableSort: "rank",
   showFilteredOffers: false,
@@ -99,19 +111,112 @@ const state = {
 let rescoreTimer = null;
 let prefTimer = null;
 
+function categoriesKeyOf() {
+  return (state.productCategories || []).slice().sort().join(",");
+}
+
 function locationKeyOf(loc = state.location) {
-  return `${loc?.pincode || ""}|${loc?.city || ""}`;
+  return `${loc?.pincode || ""}|${loc?.city || ""}|${categoriesKeyOf()}`;
+}
+
+function applyDefaultSitesPreference() {
+  state.userDisabledSites.clear();
+  const defSites = state.preferences?.default_sites || [];
+  if (defSites.length > 0 && state.sites.length > 0) {
+    const allowed = new Set(defSites);
+    for (const s of state.sites) {
+      if (!allowed.has(s.id)) {
+        state.userDisabledSites.add(s.id);
+      }
+    }
+  }
 }
 
 function pruneSelectedSitesToDeliverable() {
-  const deliverable = state.sites.filter((s) => s.is_deliverable !== false);
-  // Automatically include all shopping apps that deliver in this location unless manually unchecked
+  const deliverable = state.sites.filter(
+    (s) => s.is_deliverable !== false && s.is_category_compatible !== false
+  );
+  // Automatically include preferred default stores (or all eligible stores if Auto)
   state.selectedSites = deliverable
     .map((s) => s.id)
     .filter((id) => !state.userDisabledSites.has(id));
   if (!state.selectedSites.length && deliverable.length) {
-    state.userDisabledSites.clear();
     state.selectedSites = deliverable.map((s) => s.id);
+  }
+}
+
+function applyProductAnalysisToState(analysis, notifyCorrection = false) {
+  const steps = [];
+  for (const item of analysis?.products || []) {
+    const prod = state.products[item.product_index];
+    if (prod) {
+      if (item.category_group) {
+        prod.category_group = item.category_group;
+      }
+      if (item.resolved_intent && !item.resolved_intent.includes("_")) {
+        prod.resolved_intent = item.resolved_intent;
+      }
+      if (item.typo_corrected && item.corrected_query) {
+        if (notifyCorrection) {
+          showToast(`Closest match: "${prod.name}" → "${item.corrected_query}"`, "info");
+        }
+        prod.name = item.corrected_query;
+      }
+      if (item.extracted_budget && !prod.max_budget) {
+        prod.max_budget = item.extracted_budget;
+      }
+      prod.preferences = { ...(item.defaults || {}), ...(prod.preferences || {}) };
+      prod.variant = Object.values(prod.preferences).filter((v) => v && v !== "Any").join(" · ");
+    }
+    if (item.needs_preferences) steps.push(item);
+  }
+  state.productCategories = Array.from(
+    new Set((analysis?.products || []).map((item) => item.category_group).filter(Boolean))
+  );
+  state.productCategoriesQuerySig = state.products
+    .map((p) => `${p.name.trim().toLowerCase()}:${p.category_group || ""}`)
+    .join("|");
+  return steps;
+}
+
+async function ensureProductCategoriesAnalyzed() {
+  const sig = state.products
+    .map((p) => `${p.name.trim().toLowerCase()}:${p.category_group || ""}`)
+    .join("|");
+  if (!sig) {
+    state.productCategories = [];
+    state.productCategoriesQuerySig = "";
+    return null;
+  }
+  if (state.productCategoriesQuerySig === sig && state.productCategories.length) {
+    return null;
+  }
+  try {
+    const analysis = await apiFetch("/api/search/analyze", {
+      method: "POST",
+      body: JSON.stringify({
+        products: state.products,
+        location: state.location,
+      }),
+    });
+    applyProductAnalysisToState(analysis, false);
+    return analysis;
+  } catch {
+    return null;
+  }
+}
+
+async function applySavedLocationFallbackIfEmpty() {
+  if (state.location?.pincode || state.location?.city || state.explicitAllIndia) return;
+  const savedLoc = state.preferences?.location || {};
+  if (savedLoc.pincode || savedLoc.city) {
+    state.location = {
+      pincode: savedLoc.pincode || "",
+      city: savedLoc.city || "",
+    };
+    state.locationInputDraft = savedLoc.pincode || savedLoc.city || "";
+    state.locationMeta = { source: "saved", label: "", corrected_from: "" };
+    await resolveLocationQueryIntoState(state.locationInputDraft, "saved", false);
   }
 }
 
@@ -120,6 +225,9 @@ async function syncSitesForLocation(loc = state.location) {
   const params = new URLSearchParams();
   if (loc?.pincode) params.set("pincode", loc.pincode);
   if (loc?.city) params.set("city", loc.city);
+  if (state.productCategories && state.productCategories.length) {
+    params.set("categories", state.productCategories.join(","));
+  }
   const qs = params.toString();
   try {
     const sitesData = await apiFetch(qs ? `/api/sites?${qs}` : "/api/sites");
@@ -136,8 +244,22 @@ async function syncSitesForLocation(loc = state.location) {
   }
 }
 
+async function ensurePendingLocationResolved() {
+  const draft = (state.locationInputDraft || "").trim();
+  if (!draft) return;
+  const resolvedMatch =
+    state.location?.pincode === draft ||
+    (state.location?.city && state.location.city.toLowerCase() === draft.toLowerCase());
+  if (!resolvedMatch) {
+    await resolveLocationQueryIntoState(draft, "manual", false);
+  }
+}
+
 async function openSitesStep() {
   if (!state.products.length) return;
+  await ensurePendingLocationResolved();
+  await applySavedLocationFallbackIfEmpty();
+  await ensureProductCategoriesAnalyzed();
   if (state.sitesLocationKey !== locationKeyOf(state.location)) {
     await syncSitesForLocation(state.location);
   }
@@ -177,21 +299,25 @@ function syncLocationElements(updateInput = true) {
 
   const hasLoc = Boolean(state.location?.pincode || state.location?.city);
   if (pinEl && updateInput && document.activeElement !== pinEl) {
-    pinEl.value = state.location?.pincode || "";
+    pinEl.value = state.locationInputDraft || state.location?.pincode || state.location?.city || "";
   }
   if (pillEl) {
     pillEl.textContent = formatLocationStatus(state.location, state.locationMeta);
     pillEl.className = `pill ${hasLoc ? "pill-success" : "pill-neutral"}`;
   }
   if (helperEl) {
-    helperEl.textContent = formatLocationHelper(state.location, state.locationMeta);
+    helperEl.textContent = formatLocationHelper(
+      state.location,
+      state.locationMeta,
+      state.preferences
+    );
   }
   if (clearBtn) {
-    clearBtn.hidden = !hasLoc;
+    clearBtn.hidden = !(hasLoc || state.locationInputDraft);
   }
   if (detectBtn) {
     detectBtn.disabled = Boolean(state.isDetectingLocation);
-    detectBtn.textContent = state.isDetectingLocation ? "Detecting..." : "Detect Location";
+    detectBtn.textContent = state.isDetectingLocation ? "Detecting..." : "📍 Use My Location";
   }
   const resDetectBtn = document.getElementById("btn-res-detect-loc");
   if (resDetectBtn) {
@@ -200,19 +326,32 @@ function syncLocationElements(updateInput = true) {
   }
 }
 
-async function resolvePincodeIntoState(pin, source = "manual", savePref = true) {
-  if (!pin || pin.length !== 6) return;
+async function resolveLocationQueryIntoState(rawQuery, source = "manual", rerunResults = false) {
+  const q = (rawQuery || "").trim();
+  if (!q) return;
   try {
-    const res = await apiFetch(`/api/location/resolve?pincode=${encodeURIComponent(pin)}`);
-    // Ignore stale response if user changed input meanwhile
-    if ((state.location?.pincode || "") !== pin) return;
-    state.location = { pincode: res.pincode || pin, city: res.city || "" };
-    state.locationMeta = { source, label: res.label || "" };
-    if (savePref) persistLocationPreference();
+    const res = await apiFetch(`/api/location/resolve?q=${encodeURIComponent(q)}`);
+    // Ignore stale response if user cleared or typed something else meanwhile
+    if (
+      state.page === "search" &&
+      state.locationInputDraft &&
+      state.locationInputDraft.trim().toLowerCase() !== q.toLowerCase()
+    ) {
+      return;
+    }
+    state.location = { pincode: res.pincode || "", city: res.city || "" };
+    state.locationMeta = {
+      source,
+      label: res.label || "",
+      corrected_from: res.corrected_from || "",
+    };
     syncLocationElements(false);
-    syncSitesForLocation(state.location);
+    await syncSitesForLocation(state.location);
+    if (rerunResults && (state.page === "results" || state.page === "details") && state.products.length) {
+      await runComparison();
+    }
   } catch {
-    // Non-critical lookup failure; raw 6-digit PIN still works locally
+    // Non-critical lookup failure
   }
 }
 
@@ -263,15 +402,17 @@ async function detectUserLocation({ interactive = true } = {}) {
   }
 
   if (data && data.detected && (data.pincode || data.city)) {
+    state.explicitAllIndia = false;
     state.location = {
       pincode: data.pincode || "",
       city: data.city || "",
     };
+    state.locationInputDraft = data.pincode || data.city || "";
     state.locationMeta = {
       source: data.source || "ip",
       label: data.label || "",
+      corrected_from: "",
     };
-    persistLocationPreference();
     syncLocationElements(true);
     await syncSitesForLocation(state.location);
     if (interactive && (state.page === "results" || state.page === "details") && state.products.length) {
@@ -296,36 +437,49 @@ async function detectUserLocation({ interactive = true } = {}) {
 }
 
 const searchPageHandlers = {
-  onPincodeInput: (pin, opts = {}) => {
+  onPincodeInput: (rawInput, opts = {}) => {
     state.locationDirty = true;
-    if (!pin) {
+    const val = (rawInput || "").trim();
+    state.locationInputDraft = val;
+    if (!val) {
+      state.explicitAllIndia = true;
       state.location = { city: "", pincode: "" };
-      state.locationMeta = { source: "manual", label: "" };
-      persistLocationPreference();
+      state.locationMeta = { source: "manual", label: "", corrected_from: "" };
       syncLocationElements(false);
       syncSitesForLocation(state.location);
       return;
     }
+    state.explicitAllIndia = false;
     if (opts.partial) {
-      state.location = { pincode: pin, city: "" };
-      state.locationMeta = { source: "manual", label: `Enter 6 digits (${pin}...)` };
+      state.location = { pincode: /^\d+$/.test(val) ? val : "", city: /^\d+$/.test(val) ? "" : val };
+      state.locationMeta = {
+        source: "manual",
+        label: /^\d+$/.test(val) ? `Enter 6 digits (${val}...)` : `Typing ${val}...`,
+        corrected_from: "",
+      };
       syncLocationElements(false);
       return;
     }
-    state.location = { pincode: pin, city: "" };
-    state.locationMeta = { source: "manual", label: `Checking PIN ${pin}...` };
+    if (opts.pendingCity) {
+      state.locationMeta = { source: "manual", label: `Finding ${val}...`, corrected_from: "" };
+      syncLocationElements(false);
+      return;
+    }
+    state.locationMeta = { source: "manual", label: `Checking ${val}...`, corrected_from: "" };
     syncLocationElements(false);
-    resolvePincodeIntoState(pin, "manual", true);
+    resolveLocationQueryIntoState(val, "manual", false);
   },
   onDetectLocation: () => {
     state.locationDirty = true;
+    state.explicitAllIndia = false;
     detectUserLocation({ interactive: true });
   },
   onClearLocation: () => {
     state.locationDirty = true;
+    state.explicitAllIndia = true;
+    state.locationInputDraft = "";
     state.location = { city: "", pincode: "" };
-    state.locationMeta = { source: "manual", label: "" };
-    persistLocationPreference();
+    state.locationMeta = { source: "manual", label: "", corrected_from: "" };
     syncLocationElements(true);
     syncSitesForLocation(state.location);
     const pinEl = document.getElementById("loc-pincode");
@@ -335,14 +489,22 @@ const searchPageHandlers = {
     const exists = state.products.some(
       (p) => p.name.trim().toLowerCase() === prod.name.trim().toLowerCase()
     );
-    if (!exists) state.products.push(prod);
+    if (!exists) {
+      state.products.push(prod);
+      state.productCategories = [];
+      state.productCategoriesQuerySig = "";
+    }
     if (!silent) renderCurrentPage();
   },
   onAddProductAndCompare: (prod) => {
     const exists = state.products.some(
       (p) => p.name.trim().toLowerCase() === prod.name.trim().toLowerCase()
     );
-    if (!exists) state.products.push(prod);
+    if (!exists) {
+      state.products.push(prod);
+      state.productCategories = [];
+      state.productCategoriesQuerySig = "";
+    }
     runComparison();
   },
   onUpdateQty: (idx, delta) => {
@@ -353,14 +515,26 @@ const searchPageHandlers = {
   },
   onRemoveProduct: (idx) => {
     state.products.splice(idx, 1);
+    state.productCategories = [];
+    state.productCategoriesQuerySig = "";
     renderCurrentPage();
   },
+  onClearProducts: () => {
+    state.products = [];
+    state.productCategories = [];
+    state.productCategoriesQuerySig = "";
+    state.optionSteps = [];
+    state.comparison = null;
+    state.selectedOfferId = null;
+    renderApp();
+  },
   onGoToSites: openSitesStep,
+  onStartSmartSearch: startSmartSearch,
   onRunCompare: runComparison,
   onLoadSampleBasket: (basketId) => {
     const b = state.sampleBaskets.find((item) => item.id === basketId);
     if (!b) return;
-    state.products = b.products.map((p) => ({ ...p, max_budget: null }));
+    state.products = b.products.map((p) => ({ ...p, max_budget: null, preferences: {} }));
     runComparison();
   },
   onSaveList: async () => {
@@ -388,6 +562,64 @@ const searchPageHandlers = {
   },
 };
 
+const optionsPageHandlers = {
+  onSelectIntent: async (stepIdx, prodIdx, intentOpt) => {
+    const prod = state.products[prodIdx];
+    const step = state.optionSteps[stepIdx];
+    if (!prod || !step || !intentOpt) return;
+    prod.name = intentOpt.query || prod.name;
+    prod.category_group = intentOpt.category_group || "general";
+    prod.resolved_intent = intentOpt.label || "";
+    prod.preferences = {};
+    prod.variant = "";
+    step.query_name = prod.name;
+    step.category_group = prod.category_group;
+    step.category_label = intentOpt.label || step.category_label;
+    step.defaults = {};
+    step.option_groups = step.category_group.startsWith("groceries")
+      ? [
+          { key: "weight", label: "Pack Weight", options: ["Any", "500 g", "1 kg", "2 kg", "5 kg", "10 kg"] },
+          { key: "quality", label: "Grade / Preference", options: ["Any", "Regular", "Organic", "Premium"] },
+        ]
+      : [];
+    state.productCategories = Array.from(
+      new Set(state.products.map((p) => p.category_group).filter(Boolean))
+    );
+    state.productCategoriesQuerySig = state.products
+      .map((p) => `${p.name.trim().toLowerCase()}:${p.category_group || ""}`)
+      .join("|");
+    await syncSitesForLocation(state.location);
+    renderCurrentPage();
+  },
+  onSetOption: (prodIdx, key, val) => {
+    const prod = state.products[prodIdx];
+    if (!prod) return;
+    const nextPrefs = { ...(prod.preferences || {}) };
+    if (!val || val === "Any") {
+      delete nextPrefs[key];
+    } else {
+      nextPrefs[key] = val;
+    }
+    prod.preferences = nextPrefs;
+    prod.variant = Object.values(nextPrefs).filter(Boolean).join(" · ");
+    renderCurrentPage();
+  },
+  onJumpOptionStep: (idx) => {
+    state.activeOptionStepIdx = idx;
+    renderCurrentPage();
+  },
+  onBackToSearch: () => navigate("search"),
+  onOpenStores: openSitesStep,
+  onSkipAllOptions: () => {
+    for (const p of state.products) {
+      p.preferences = {};
+      p.variant = "";
+    }
+    runComparison();
+  },
+  onFinishOptionsCompare: () => runComparison(),
+};
+
 const sitesPageHandlers = {
   onBackToSearch: () => navigate("search"),
   onRunCompare: runComparison,
@@ -410,7 +642,7 @@ const sitesPageHandlers = {
     const nextSet = new Set(ids);
     state.userDisabledSites.clear();
     for (const s of state.sites) {
-      if (s.is_deliverable !== false && !nextSet.has(s.id)) {
+      if (s.is_deliverable !== false && s.is_category_compatible !== false && !nextSet.has(s.id)) {
         state.userDisabledSites.add(s.id);
       }
     }
@@ -419,10 +651,6 @@ const sitesPageHandlers = {
   },
   onToggleAddSiteForm: () => {
     state.showAddSiteForm = !state.showAddSiteForm;
-    renderCurrentPage();
-  },
-  onToggleUnavailableSites: () => {
-    state.showUnavailableSites = !state.showUnavailableSites;
     renderCurrentPage();
   },
   onAddCustomSite: async ({ name, domain }) => {
@@ -508,6 +736,7 @@ const authHandlers = {
 function renderStepNav() {
   const nav = document.getElementById("step-nav");
   const hasProducts = state.products.length > 0;
+  const hasOptions = state.optionSteps.length > 0;
   const hasResults = Boolean(state.comparison);
   const hasDetail = hasResults && Boolean(state.selectedOfferId);
 
@@ -515,20 +744,27 @@ function renderStepNav() {
     <button class="step-link ${state.page === "search" ? "active" : ""}" data-nav="search" type="button">
       1. Search &amp; PIN
     </button>
+    ${
+      hasOptions
+        ? `<button class="step-link ${state.page === "options" ? "active" : ""}" data-nav="options" type="button">
+            Size / Pack (${state.optionSteps.length})
+          </button>`
+        : ""
+    }
     <button class="step-link ${state.page === "sites" ? "active" : ""}" data-nav="sites" type="button" ${
       hasProducts ? "" : "disabled"
     }>
-      2. Websites (${state.selectedSites.length})
+      Stores (${state.selectedSites.length})
     </button>
     <button class="step-link ${state.page === "results" ? "active" : ""}" data-nav="results" type="button" ${
       hasResults ? "" : "disabled"
     }>
-      3. Best Deals
+      Best Prices
     </button>
     ${
       hasDetail
         ? `<button class="step-link ${state.page === "details" ? "active" : ""}" data-nav="details" type="button">
-            4. Deal Details
+            Price Details
           </button>`
         : ""
     }
@@ -661,16 +897,14 @@ function renderResultsPage(container) {
               <span class="small" style="font-weight:700;color:var(--success);">📍 ${escapeHtml(
                 cmp.resolved_location_label || "All India"
               )}</span>
-              <input
-                id="res-pin-input"
-                class="inline-pin-input"
-                type="text"
-                inputmode="numeric"
-                maxlength="6"
-                placeholder="PIN"
-                title="Change 6-digit PIN code"
-                value="${escapeHtml(state.location?.pincode || "")}"
-              />
+                <input
+                  id="res-pin-input"
+                  class="inline-pin-input"
+                  type="text"
+                  placeholder="PIN or city"
+                  title="Enter 6-digit PIN code or city name"
+                  value="${escapeHtml(state.location?.pincode || state.location?.city || "")}"
+                />
               <button
                 id="btn-res-detect-loc"
                 class="btn btn-primary btn-sm"
@@ -685,11 +919,6 @@ function renderResultsPage(container) {
               cmp.selected_sites.length
             })</button>
           </div>
-          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
-            <button id="btn-res-add-quote" class="btn btn-secondary btn-sm" type="button">+ Add Quote</button>
-            <button id="btn-res-csv" class="btn btn-ghost btn-sm" type="button">Export CSV</button>
-            <button id="btn-res-json" class="btn btn-ghost btn-sm" type="button">JSON</button>
-          </div>
         </div>
         <div id="results-filter-mount"></div>
       </div>
@@ -701,23 +930,40 @@ function renderResultsPage(container) {
   `;
 
   const resPinEl = container.querySelector("#res-pin-input");
-  resPinEl.addEventListener("input", async () => {
-    const cleaned = resPinEl.value.replace(/\D/g, "").slice(0, 6);
-    if (resPinEl.value !== cleaned) resPinEl.value = cleaned;
+  let resLocTimer = null;
+  const applyInlineLocation = async (rawText) => {
+    const val = (rawText || "").trim();
     state.locationDirty = true;
-    if (!cleaned) {
+    state.locationInputDraft = val;
+    if (!val) {
+      state.explicitAllIndia = true;
       state.location = { city: "", pincode: "" };
-      state.locationMeta = { source: "manual", label: "" };
-      persistLocationPreference();
+      state.locationMeta = { source: "manual", label: "", corrected_from: "" };
       await syncSitesForLocation(state.location);
       await runComparison();
       return;
     }
-    if (cleaned.length === 6) {
-      state.location = { pincode: cleaned, city: "" };
-      await resolvePincodeIntoState(cleaned, "manual", true);
-      await syncSitesForLocation(state.location);
-      await runComparison();
+    state.explicitAllIndia = false;
+    await resolveLocationQueryIntoState(val, "manual", true);
+  };
+  resPinEl.addEventListener("input", () => {
+    const val = resPinEl.value.trim();
+    clearTimeout(resLocTimer);
+    if (!val) {
+      resLocTimer = setTimeout(() => applyInlineLocation(""), 250);
+      return;
+    }
+    if (/^\d{6}$/.test(val)) {
+      applyInlineLocation(val);
+    } else if (val.length >= 3 && !/^\d+$/.test(val)) {
+      resLocTimer = setTimeout(() => applyInlineLocation(val), 480);
+    }
+  });
+  resPinEl.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      clearTimeout(resLocTimer);
+      applyInlineLocation(resPinEl.value);
     }
   });
   container.querySelector("#btn-res-detect-loc").addEventListener("click", () => {
@@ -726,13 +972,6 @@ function renderResultsPage(container) {
   });
   container.querySelector("#btn-res-edit-search").addEventListener("click", () => navigate("search"));
   container.querySelector("#btn-res-edit-sites").addEventListener("click", openSitesStep);
-  container.querySelector("#btn-res-add-quote").addEventListener("click", openAddCustomQuoteFlow);
-  container.querySelector("#btn-res-csv").addEventListener("click", () => {
-    window.open(`/api/export/${cmp.comparison_id}?format=csv`, "_blank");
-  });
-  container.querySelector("#btn-res-json").addEventListener("click", () => {
-    window.open(`/api/export/${cmp.comparison_id}?format=json`, "_blank");
-  });
 
   renderFilterBar(document.getElementById("results-filter-mount"), state, filterBarHandlers);
   renderResultsOnlyBody();
@@ -806,7 +1045,6 @@ function renderResultsOnlyBody() {
     activeProduct && activeProduct.total_offers === 0
       ? `
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;">
-        <button id="btn-empty-add-quote" class="btn btn-primary btn-sm" type="button">+ Add Custom Quote / Paste URL</button>
         <button id="btn-empty-change-sites" class="btn btn-secondary btn-sm" type="button">Change Websites</button>
       </div>
     `
@@ -821,7 +1059,7 @@ function renderResultsOnlyBody() {
     <div id="dealer-matrix-root"></div>
   `;
 
-  bodyEl.querySelectorAll(".podium-card[data-open-offer]").forEach((card) => {
+  bodyEl.querySelectorAll("[data-open-offer]").forEach((card) => {
     const open = () => openDealDetails(card.dataset.openOffer);
     card.addEventListener("click", open);
     card.addEventListener("keydown", (e) => {
@@ -847,8 +1085,51 @@ function renderResultsOnlyBody() {
       runComparison();
     });
   }
-  const addQuoteBtn = bodyEl.querySelector("#btn-empty-add-quote");
-  if (addQuoteBtn) addQuoteBtn.addEventListener("click", openAddCustomQuoteFlow);
+  bodyEl.querySelectorAll(".btn-switch-intent").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const targetProd = state.products[state.activeProductIdx];
+      if (!targetProd) return;
+      targetProd.name = btn.dataset.intentQuery || targetProd.name;
+      targetProd.category_group = btn.dataset.intentGroup || "general";
+      targetProd.resolved_intent = btn.dataset.intentLabel || "";
+      targetProd.preferences = {};
+      targetProd.variant = "";
+      state.productCategories = Array.from(
+        new Set(state.products.map((p) => p.category_group).filter(Boolean))
+      );
+      state.productCategoriesQuerySig = state.products
+        .map((p) => `${p.name.trim().toLowerCase()}:${p.category_group || ""}`)
+        .join("|");
+      await syncSitesForLocation(state.location);
+      await runComparison();
+    });
+  });
+
+  const showAllWeightsBtn = bodyEl.querySelector("#btn-show-all-weights");
+  if (showAllWeightsBtn) {
+    showAllWeightsBtn.addEventListener("click", async () => {
+      const targetProd = state.products[state.activeProductIdx];
+      if (!targetProd) return;
+      const nextPrefs = { ...(targetProd.preferences || {}) };
+      delete nextPrefs.weight;
+      targetProd.preferences = nextPrefs;
+      targetProd.variant = Object.values(nextPrefs)
+        .filter((v) => v && v !== "Any")
+        .join(" · ");
+      await runComparison();
+    });
+  }
+
+  const showEstimatesBtn = bodyEl.querySelector("#btn-show-estimates");
+  if (showEstimatesBtn) {
+    showEstimatesBtn.addEventListener("click", () => {
+      state.filters = { ...state.filters, include_demo: true };
+      const filterMount = document.getElementById("results-filter-mount");
+      if (filterMount) renderFilterBar(filterMount, state, filterBarHandlers);
+      scheduleRescore();
+    });
+  }
+
   const changeSitesBtn = bodyEl.querySelector("#btn-empty-change-sites");
   if (changeSitesBtn) changeSitesBtn.addEventListener("click", () => navigate("sites"));
 
@@ -866,6 +1147,15 @@ function renderResultsOnlyBody() {
 
 function renderCurrentPage() {
   const pageRoot = document.getElementById("page-root");
+  if (state.page === "options") {
+    if (!state.optionSteps.length || !state.products.length) {
+      state.page = "search";
+    } else {
+      renderCategoryOptionsPage(pageRoot, state, optionsPageHandlers);
+      renderCompareTray(document.getElementById("compare-tray"), [], {});
+      return;
+    }
+  }
   if (state.page === "sites") {
     if (!state.products.length) {
       state.page = "search";
@@ -882,6 +1172,10 @@ function renderCurrentPage() {
       onTogglePin: togglePinnedOffer,
       onToggleBankDiscount: (applyBank) => {
         state.weights = { ...state.weights, apply_bank_discount: applyBank };
+        scheduleRescore();
+      },
+      onToggleWaiveFee: (waiveFee) => {
+        state.weights = { ...state.weights, waive_small_order_fee: waiveFee };
         scheduleRescore();
       },
     });
@@ -929,12 +1223,52 @@ function renderApp() {
   renderChat();
 }
 
+async function startSmartSearch() {
+  if (!state.products.length) {
+    showToast("Enter at least one product first.", "warning");
+    navigate("search");
+    return;
+  }
+  await ensurePendingLocationResolved();
+  await applySavedLocationFallbackIfEmpty();
+  state.isComparing = true;
+  renderCurrentPage();
+  try {
+    const analysis = await apiFetch("/api/search/analyze", {
+      method: "POST",
+      body: JSON.stringify({
+        products: state.products,
+        location: state.location,
+      }),
+    });
+    const steps = applyProductAnalysisToState(analysis, true);
+    if (state.sitesLocationKey !== locationKeyOf(state.location)) {
+      await syncSitesForLocation(state.location);
+    }
+    state.optionSteps = steps;
+    state.activeOptionStepIdx = 0;
+    state.isComparing = false;
+
+    if (steps.length > 0) {
+      navigate("options");
+    } else {
+      await runComparison();
+    }
+  } catch {
+    state.isComparing = false;
+    await runComparison();
+  }
+}
+
 async function runComparison() {
   if (!state.products.length) {
     showToast("Enter at least one product first.", "warning");
     navigate("search");
     return;
   }
+  await ensurePendingLocationResolved();
+  await applySavedLocationFallbackIfEmpty();
+  await ensureProductCategoriesAnalyzed();
   if (state.sitesLocationKey !== locationKeyOf(state.location)) {
     await syncSitesForLocation(state.location);
   }
@@ -997,16 +1331,16 @@ function scheduleRescore() {
   }, 130);
 }
 
-function openAddCustomQuoteFlow() {
-  openCustomOfferModal(document.getElementById("modal-root"), state, {
-    onSavedCustomOffer: (queryName, siteId) => {
-      if (!state.selectedSites.includes(siteId)) state.selectedSites.push(siteId);
-      if (!state.products.some((p) => p.name.toLowerCase() === queryName.toLowerCase())) {
-        state.products.push({ name: queryName, variant: "", quantity: 1, max_budget: null });
-      }
-      runComparison();
-    },
-  });
+function applyWeightsFromPreferences(prefs) {
+  const preset = prefs?.priority_preset || "balanced";
+  const applyBank = prefs?.apply_bank_discount !== false;
+  if (preset === "budget") {
+    state.weights = { ...state.weights, cost_weight: 0.8, review_weight: 0.2, apply_bank_discount: applyBank };
+  } else if (preset === "trust") {
+    state.weights = { ...state.weights, cost_weight: 0.2, review_weight: 0.8, apply_bank_discount: applyBank };
+  } else {
+    state.weights = { ...state.weights, cost_weight: 0.5, review_weight: 0.5, apply_bank_discount: applyBank };
+  }
 }
 
 async function refreshStatusAndSites() {
@@ -1019,28 +1353,39 @@ async function refreshStatusAndSites() {
   state.sampleBaskets = sugData.sample_baskets || [];
   state.capabilities = health.capabilities || {};
   state.settings = health.settings || {};
-  state.currency =
-    (authMe.preferences && authMe.preferences.currency) ||
-    (health.settings && health.settings.currency) ||
-    "INR";
+  state.currency = "INR";
+  state.preferences = {
+    location: {},
+    default_sites: [],
+    priority_preset: "balanced",
+    apply_bank_discount: true,
+    ...(authMe.preferences || {}),
+  };
+  applyWeightsFromPreferences(state.preferences);
 
-  const savedLoc = authMe.preferences && authMe.preferences.location;
-  const hasExplicitLocKey = savedLoc && typeof savedLoc === "object" && Object.keys(savedLoc).length > 0;
-  state.hasSavedLocationPref = Boolean(hasExplicitLocKey);
-  if (hasExplicitLocKey) {
+  const savedLoc = state.preferences.location;
+  const hasSavedLoc = Boolean(savedLoc && (savedLoc.pincode || savedLoc.city));
+  state.hasSavedLocationPref = hasSavedLoc;
+  if (hasSavedLoc) {
+    state.explicitAllIndia = false;
     state.location = {
       pincode: savedLoc.pincode || "",
       city: savedLoc.city || "",
     };
-    state.locationMeta = { source: "saved", label: "" };
+    state.locationInputDraft = savedLoc.pincode || savedLoc.city || "";
+    state.locationMeta = { source: "saved", label: "", corrected_from: "" };
   } else {
     state.location = { city: "", pincode: "" };
-    state.locationMeta = { source: "none", label: "" };
+    state.locationInputDraft = "";
+    state.locationMeta = { source: "none", label: "", corrected_from: "" };
   }
 
   await syncSitesForLocation(state.location);
-  if (hasExplicitLocKey && state.location.pincode && state.location.pincode.length === 6) {
-    resolvePincodeIntoState(state.location.pincode, "saved", false);
+  applyDefaultSitesPreference();
+  pruneSelectedSitesToDeliverable();
+  renderStepNav();
+  if (hasSavedLoc) {
+    resolveLocationQueryIntoState(savedLoc.pincode || savedLoc.city, "saved", false);
   }
 }
 
@@ -1085,18 +1430,24 @@ async function init() {
   });
 
   document.getElementById("btn-open-settings").addEventListener("click", () => {
-    openSettingsModal(document.getElementById("modal-root"), {
+    openSettingsModal(document.getElementById("modal-root"), state, {
       onSettingsUpdated: async () => {
+        state.explicitAllIndia = false;
         await refreshStatusAndSites();
         renderApp();
-        if (state.comparison && state.page === "results") runComparison();
+        if (state.comparison && (state.page === "results" || state.page === "details")) {
+          await runComparison();
+        }
       },
     });
   });
 
   window.addEventListener("hashchange", () => {
     const h = window.location.hash.replace(/^#\/?/, "");
-    if (h === "sites" && state.products.length) {
+    if (h === "options" && state.optionSteps.length && state.products.length) {
+      state.page = "options";
+      renderApp();
+    } else if (h === "sites" && state.products.length) {
       openSitesStep();
     } else if (h === "details" && state.comparison && state.selectedOfferId) {
       state.page = "details";

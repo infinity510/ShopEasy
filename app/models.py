@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Literal, Optional
+from typing import Any, Literal, Optional
 from pydantic import BaseModel, Field, field_validator
 
 SourceMode = Literal["demo", "live_api", "url_metadata", "manual"]
@@ -15,12 +15,15 @@ class MarketplaceInfo(BaseModel):
     domain: str
     color: str = "#64748b"
     category: str = "Marketplace"
+    supported_categories: list[str] = Field(default_factory=list)
     is_custom: bool = False
     supports_demo: bool = True
     supports_url_metadata: bool = True
     supports_live_api: bool = False
     is_deliverable: bool = True
     delivery_note: str = ""
+    is_category_compatible: bool = True
+    category_note: str = ""
 
 
 class DeliveryLocation(BaseModel):
@@ -35,6 +38,9 @@ class ProductQuery(BaseModel):
     quantity: int = Field(default=1, ge=1, le=50)
     max_budget: Optional[float] = Field(default=None, ge=0)
     url: str = ""
+    category_group: Optional[str] = None
+    resolved_intent: str = ""
+    preferences: dict[str, Any] = Field(default_factory=dict)
 
     @field_validator("name")
     @classmethod
@@ -69,14 +75,26 @@ class DealerOffer(BaseModel):
     return_days: int = Field(default=7, ge=0, le=90)
     warranty_months: int = Field(default=12, ge=0, le=120)
     in_stock: bool = True
+    stock_count: Optional[int] = Field(default=None, ge=0)
     cod_available: bool = True
     product_url: str = ""
+    is_direct_product_url: bool = False
     source_mode: SourceMode = "demo"
+    price_source_label: str = ""
     notes: str = ""
     serviceable_zones: list[str] = Field(default_factory=lambda: ["metro", "tier2", "tier3_remote"])
     serviceable_regions: list[str] = Field(default_factory=list)
     serviceable_pincodes: list[str] = Field(default_factory=list)
     excluded_pincodes: list[str] = Field(default_factory=list)
+    available_sizes: list[str] = Field(default_factory=list)
+    fit_type: str = ""
+    fabric_type: str = ""
+    color_options: list[str] = Field(default_factory=list)
+    pack_weight_label: str = ""
+    pack_weight_grams: float = 0.0
+    unit_measure_type: str = ""
+    is_organic: bool = False
+    key_specs: list[str] = Field(default_factory=list)
 
 
 class ScoringWeights(BaseModel):
@@ -84,6 +102,7 @@ class ScoringWeights(BaseModel):
     review_weight: float = Field(default=0.50, ge=0.0, le=1.0)
     product_vs_dealer_split: float = Field(default=0.60, ge=0.0, le=1.0)
     apply_bank_discount: bool = True
+    waive_small_order_fee: bool = False
 
     def normalized_pair(self) -> tuple[float, float]:
         total = self.cost_weight + self.review_weight
@@ -135,6 +154,9 @@ class ScoredOffer(BaseModel):
     location_adjusted_delivery_days: int = 0
     location_shipping_surcharge: float = 0.0
     cod_available_at_location: bool = True
+    preference_matches: list[str] = Field(default_factory=list)
+    unit_price_label: str = ""
+    stock_alert: str = ""
 
 
 class SiteSummary(BaseModel):
@@ -154,6 +176,18 @@ class SiteSummary(BaseModel):
     is_best_site: bool = False
 
 
+class DirectStoreLink(BaseModel):
+    site_id: str
+    site_name: str
+    url: str
+
+
+class IntentChoice(BaseModel):
+    label: str
+    query: str
+    category_group: str = "general"
+
+
 class ProductComparison(BaseModel):
     query: ProductQuery
     matched_catalog_name: str
@@ -167,7 +201,18 @@ class ProductComparison(BaseModel):
     available_brands: list[str] = Field(default_factory=list)
     price_range: dict[str, float] = Field(default_factory=dict)
     suggested_sites: list[str] = Field(default_factory=list)
+    direct_store_links: list[DirectStoreLink] = Field(default_factory=list)
+    intent_choices: list[IntentChoice] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
+    ai_decision: Optional["AIDecision"] = None
+
+
+class AIDecision(BaseModel):
+    headline: str
+    reasoning: str
+    backup_tip: str = ""
+    chosen_offer_id: str = ""
+    provider: str = "agent_rules"
 
 
 class BasketPlanItem(BaseModel):
@@ -206,6 +251,11 @@ class ComparisonResponse(BaseModel):
     warnings: list[str] = Field(default_factory=list)
 
 
+class SearchAnalyzeRequest(BaseModel):
+    products: list[ProductQuery] = Field(..., min_length=1, max_length=25)
+    location: DeliveryLocation = Field(default_factory=DeliveryLocation)
+
+
 class CompareRequest(BaseModel):
     products: list[ProductQuery] = Field(..., min_length=1, max_length=25)
     selected_sites: list[str] = Field(..., min_length=1)
@@ -242,6 +292,7 @@ class CustomOfferCreate(BaseModel):
     return_days: int = Field(default=7, ge=0, le=90)
     warranty_months: int = Field(default=12, ge=0, le=120)
     in_stock: bool = True
+    stock_count: Optional[int] = Field(default=None, ge=0)
     cod_available: bool = True
     product_url: str = ""
     notes: str = ""
@@ -267,11 +318,14 @@ class SettingsUpdate(BaseModel):
     currency: Optional[str] = None
     serpapi_key: Optional[str] = None
     clear_serpapi_key: bool = False
+    serper_key: Optional[str] = None
+    clear_serper_key: bool = False
     google_client_id: Optional[str] = None
     google_client_secret: Optional[str] = None
     clear_google_oauth: bool = False
     gemini_api_key: Optional[str] = None
     groq_api_key: Optional[str] = None
+    openrouter_api_key: Optional[str] = None
     ollama_model: Optional[str] = None
     clear_llm_keys: bool = False
 
@@ -301,6 +355,9 @@ class GoogleIdTokenRequest(BaseModel):
 
 class UserPreferencesUpdate(BaseModel):
     location: Optional[DeliveryLocation] = None
+    default_sites: Optional[list[str]] = None
+    priority_preset: Optional[Literal["balanced", "budget", "trust"]] = None
+    apply_bank_discount: Optional[bool] = None
     currency: Optional[str] = None
 
 

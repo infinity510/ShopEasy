@@ -1,15 +1,20 @@
-import { escapeHtml } from "../utils.js";
+import { escapeHtml, renderSiteMonogram } from "../utils.js";
 import { formatLocationStatus } from "./productQueue.js";
 
 const POPULAR_IDS = [
   "flipkart",
   "amazon_in",
+  "milkbasket",
+  "dmart_ready",
   "zepto",
   "blinkit",
   "bigbasket",
   "swiggy_instamart",
   "jiomart",
   "croma",
+  "myntra",
+  "ajio",
+  "nykaa",
 ];
 
 export function renderSitesPage(container, state, handlers) {
@@ -17,7 +22,6 @@ export function renderSitesPage(container, state, handlers) {
     sites,
     selectedSites,
     showAddSiteForm,
-    showUnavailableSites,
     products,
     location,
     locationMeta,
@@ -27,8 +31,13 @@ export function renderSitesPage(container, state, handlers) {
   const locText = formatLocationStatus(location, locationMeta);
   const hasSpecificLoc = Boolean(location?.pincode || location?.city);
 
-  const deliverableSites = sites.filter((s) => s.is_deliverable !== false);
-  const unavailableSites = sites.filter((s) => s.is_deliverable === false);
+  const deliverableSites = sites.filter(
+    (s) => s.is_deliverable !== false && s.is_category_compatible !== false
+  );
+  const hiddenCategorySites = sites.filter(
+    (s) => s.is_deliverable !== false && s.is_category_compatible === false
+  );
+  const hiddenLocationSites = sites.filter((s) => s.is_deliverable === false);
 
   const categories = ["Marketplace", "Quick Commerce", "Electronics", "Fashion & Beauty", "Custom"];
   const grouped = categories
@@ -48,7 +57,14 @@ export function renderSitesPage(container, state, handlers) {
       <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:14px;">
         <button id="btn-back-search" class="btn btn-ghost btn-sm" type="button">← Edit Products &amp; PIN</button>
         <div style="display:flex;gap:6px;flex-wrap:wrap;">
-          ${products.map((p) => `<span class="pill pill-info">${escapeHtml(p.name)} ×${p.quantity}</span>`).join("")}
+          ${products
+            .map(
+              (p) =>
+                `<span class="pill pill-info">${escapeHtml(p.name)}${
+                  p.quantity > 1 ? ` ×${p.quantity}` : ""
+                }</span>`
+            )
+            .join("")}
           <span class="pill ${hasSpecificLoc ? "pill-success" : "pill-neutral"}">📍 ${escapeHtml(locText)}</span>
         </div>
       </div>
@@ -59,10 +75,31 @@ export function renderSitesPage(container, state, handlers) {
           <p class="hero-subtitle" style="margin-bottom:0;">
             ${
               hasSpecificLoc
-                ? `Showing ${deliverableSites.length} of ${sites.length} stores delivering to ${escapeHtml(locText)}.`
-                : `All ${sites.length} supported marketplaces, quick-commerce apps, electronics &amp; fashion stores.`
+                ? `Showing ${deliverableSites.length} Indian shopping apps delivering to ${escapeHtml(locText)} matching your products.`
+                : `Showing ${deliverableSites.length} matching Indian marketplaces, grocery &amp; specialty apps.`
             }
           </p>
+          ${
+            hiddenCategorySites.length > 0 || hiddenLocationSites.length > 0
+              ? `<div class="small muted" style="margin-top:4px;">
+                  ${
+                    hiddenCategorySites.length > 0
+                      ? `Filtered out ${hiddenCategorySites.length} store(s) that don't sell this category (${escapeHtml(
+                          hiddenCategorySites
+                            .slice(0, 4)
+                            .map((s) => s.name)
+                            .join(", ")
+                        )}${hiddenCategorySites.length > 4 ? ", …" : ""}). `
+                      : ""
+                  }
+                  ${
+                    hiddenLocationSites.length > 0
+                      ? `${hiddenLocationSites.length} store(s) do not deliver to ${escapeHtml(locText)}.`
+                      : ""
+                  }
+                </div>`
+              : ""
+          }
         </div>
         <div style="display:flex;gap:6px;flex-wrap:wrap;">
           <button id="btn-sites-all" class="btn btn-secondary btn-sm" type="button">All Available (${deliverableSites.length})</button>
@@ -98,7 +135,7 @@ export function renderSitesPage(container, state, handlers) {
                   site.id
                 )}" role="checkbox" aria-checked="${active}" tabindex="0">
                   <div style="display:flex;align-items:center;gap:10px;min-width:0;">
-                    <span class="site-dot" style="background:${escapeHtml(site.color)}"></span>
+                    ${renderSiteMonogram(site.id, site.name, sites, true)}
                     <div style="min-width:0;">
                       <div style="font-weight:700;font-size:13px;">${escapeHtml(site.name)}</div>
                       <div class="small muted" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(subNote)}</div>
@@ -118,40 +155,11 @@ export function renderSitesPage(container, state, handlers) {
         .join("")}
 
       ${
-        unavailableSites.length > 0
-          ? `
-        <div style="margin-bottom:14px;padding:10px 12px;border:1px dashed var(--border-strong);border-radius:var(--radius-sm);background:var(--surface-alt);">
-          <button id="btn-toggle-unavailable-sites" class="btn btn-ghost btn-sm" type="button" style="padding:2px 4px;">
-            ${showUnavailableSites ? "▾" : "▸"} ${unavailableSites.length} store(s) unavailable for ${escapeHtml(locText)}
-          </button>
-          ${
-            showUnavailableSites
-              ? `
-            <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;">
-              ${unavailableSites
-                .map(
-                  (s) => `
-                <span class="pill pill-neutral" title="${escapeHtml(s.delivery_note || "Not deliverable")}">
-                  ✕ ${escapeHtml(s.name)} — ${escapeHtml(s.delivery_note || "Unavailable")}
-                </span>
-              `
-                )
-                .join("")}
-            </div>
-          `
-              : ""
-          }
-        </div>
-      `
-          : ""
-      }
-
-      ${
         showAddSiteForm
           ? `
         <form id="custom-site-form" style="margin-bottom:18px;padding:12px;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--surface-alt);display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-          <input id="custom-site-name" class="input" style="max-width:220px;" type="text" placeholder="Store Name (e.g. Purple)" required />
-          <input id="custom-site-domain" class="input" style="max-width:240px;" type="text" placeholder="Domain (purplle.com)" required />
+          <input id="custom-site-name" class="input" style="max-width:220px;" type="text" placeholder="Store Name (e.g. Reliance Trends, Lenskart)" required />
+          <input id="custom-site-domain" class="input" style="max-width:240px;" type="text" placeholder="Website (reliancetrends.com)" required />
           <button class="btn btn-primary btn-sm" type="submit">Add Store</button>
           <button id="btn-cancel-site" class="btn btn-ghost btn-sm" type="button">Cancel</button>
         </form>
@@ -164,7 +172,7 @@ export function renderSitesPage(container, state, handlers) {
         <button id="btn-run-compare-page2" class="btn btn-primary btn-lg" type="button" ${
           !products.length || isComparing ? "disabled" : ""
         }>
-          ${isComparing ? "Finding Best Deals..." : "Compare Deals & Dealers →"}
+          ${isComparing ? "Finding Best Deals..." : "Show Best Prices →"}
         </button>
       </div>
     </div>
@@ -206,10 +214,6 @@ export function renderSitesPage(container, state, handlers) {
         deliverableSites.filter((s) => s.category === "Electronics").map((s) => s.id)
       );
     });
-  }
-  const unavailBtn = container.querySelector("#btn-toggle-unavailable-sites");
-  if (unavailBtn) {
-    unavailBtn.addEventListener("click", handlers.onToggleUnavailableSites);
   }
   container.querySelector("#btn-toggle-add-site").addEventListener("click", handlers.onToggleAddSiteForm);
 

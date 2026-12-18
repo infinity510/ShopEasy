@@ -25,7 +25,30 @@ export function renderDealDetailsPage(container, state, handlers) {
   const mrpInstantDiscount = Math.max(0, o.mrp - o.listed_price);
   const mrpDiscountPct = o.mrp > 0 ? Math.round((mrpInstantDiscount / o.mrp) * 100) : 0;
   const appliedBankDiscount = weights.apply_bank_discount ? o.bank_discount : 0;
+  const effectiveShipping =
+    weights.waive_small_order_fee && o.shipping_fee <= 49 ? 0 : o.shipping_fee;
+  const estPrefix = o.source_mode === "demo" ? "~" : "";
   const finalDisplayTotal = qty > 1 ? scored.effective_total_cost : scored.effective_unit_cost;
+  const priceSourceMeta =
+    o.source_mode === "live_api"
+      ? o.price_source_label === "Store Index Quote"
+        ? {
+            pill: "pill-success",
+            label: "Store Index Quote",
+            hint: "Indexed from store product page — live dark-store stock & checkout PIN fees may differ slightly.",
+          }
+        : {
+            pill: "pill-success",
+            label: o.price_source_label || "Live Store Quote",
+            hint: `Price reported by ${o.site_name} via Google Shopping merchant feed — hyper-local dark-store prices & flash drops change dynamically on ${o.site_name}. Tap Search/Open above to verify checkout price.`,
+          }
+      : o.source_mode === "manual" || o.source_mode === "url_metadata"
+      ? { pill: "pill-info", label: o.price_source_label || "Verified User Link", hint: "Quote extracted from your saved link or entry." }
+      : {
+          pill: "pill-neutral",
+          label: o.price_source_label || "Catalog Estimate",
+          hint: `Reference catalog price — ${o.site_name} did not expose a live price via search index. Tap the store button above to check the live PIN price.`,
+        };
 
   const altSellers = (productComp.offers || [])
     .filter((item) => !item.filtered_out && item.offer.id !== o.id)
@@ -46,7 +69,11 @@ export function renderDealDetailsPage(container, state, handlers) {
             o.product_url
               ? `<a class="btn btn-primary btn-sm" href="${escapeHtml(
                   o.product_url
-                )}" target="_blank" rel="noopener noreferrer">Buy on ${escapeHtml(o.site_name)} ↗</a>`
+                )}" target="_blank" rel="noopener">${
+                  o.is_direct_product_url
+                    ? `Open Product on ${escapeHtml(o.site_name)} ↗`
+                    : `Search on ${escapeHtml(o.site_name)} ↗`
+                }</a>`
               : ""
           }
         </div>
@@ -59,6 +86,13 @@ export function renderDealDetailsPage(container, state, handlers) {
             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:4px;">
               <span class="pill pill-neutral">${escapeHtml(o.fulfillment_badge)}</span>
               ${o.brand ? `<span class="pill pill-info">${escapeHtml(o.brand)}</span>` : ""}
+              ${
+                scored.stock_alert
+                  ? `<span class="pill ${
+                      scored.stock_alert === "Out of stock" ? "pill-danger" : "pill-warning"
+                    }">${escapeHtml(scored.stock_alert)}</span>`
+                  : ""
+              }
               ${
                 !scored.filtered_out
                   ? `<span class="pill ${scored.rank === 1 ? "pill-success" : "pill-neutral"}">${
@@ -80,7 +114,7 @@ export function renderDealDetailsPage(container, state, handlers) {
 
         <div style="text-align:right;">
           <div class="mono" style="font-size:26px;font-weight:800;line-height:1.1;">
-            ${formatMoney(scored.effective_unit_cost, currency)}
+            ${estPrefix}${formatMoney(scored.effective_unit_cost, currency)}
           </div>
           <div class="small muted" style="margin-top:3px;">
             MRP <span style="text-decoration:line-through;">${formatMoney(o.mrp, currency)}</span>
@@ -114,10 +148,26 @@ export function renderDealDetailsPage(container, state, handlers) {
             </div>
             <div class="discount-row">
               <span>Delivery / Shipping Fee</span>
-              <span class="mono" style="color:${o.shipping_fee > 0 ? "inherit" : "var(--success)"};font-weight:600;">
-                ${o.shipping_fee > 0 ? `+${formatMoney(o.shipping_fee, currency)}` : "FREE"}
+              <span class="mono" style="color:${effectiveShipping > 0 ? "inherit" : "var(--success)"};font-weight:600;">
+                ${
+                  o.shipping_fee > 0
+                    ? effectiveShipping === 0
+                      ? `FREE (${formatMoney(o.shipping_fee, currency)} small-order fee waived)`
+                      : `+${formatMoney(effectiveShipping, currency)}`
+                    : "FREE"
+                }
               </span>
             </div>
+            ${
+              o.shipping_fee > 0 && o.shipping_fee <= 49
+                ? `
+              <label class="toggle-row" style="font-size:12px;margin:4px 0 8px;color:var(--text-subtle);">
+                <span>Waive ≤₹49 small-order fee (₹199+ free-delivery cart)</span>
+                <input id="chk-detail-waive-fee" type="checkbox" ${weights.waive_small_order_fee ? "checked" : ""} />
+              </label>
+            `
+                : ""
+            }
             ${
               scored.location_shipping_surcharge > 0
                 ? `
@@ -169,7 +219,7 @@ export function renderDealDetailsPage(container, state, handlers) {
 
           <div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px;">
             <div>
-              <strong>Final Landed Cost ${qty > 1 ? `(Qty ×${qty})` : "(Per Unit)"}</strong>
+              <strong>Final Price to Pay ${qty > 1 ? `(Qty ×${qty})` : "(Per Unit)"}</strong>
               ${
                 scored.savings_vs_max_offer > 0
                   ? `<div class="small" style="color:var(--success);">${formatMoney(
@@ -180,7 +230,7 @@ export function renderDealDetailsPage(container, state, handlers) {
               }
             </div>
             <div class="mono" style="font-size:21px;font-weight:800;">
-              ${formatMoney(finalDisplayTotal, currency)}
+              ${estPrefix}${formatMoney(finalDisplayTotal, currency)}
             </div>
           </div>
         </div>
@@ -193,16 +243,34 @@ export function renderDealDetailsPage(container, state, handlers) {
           </div>
 
           <div style="display:flex;flex-direction:column;">
-            <div class="discount-row">
-              <span class="muted">Delivery Status</span>
-              <span class="pill ${scored.is_deliverable ? "pill-success" : "pill-danger"}">
-                ${
-                  scored.is_deliverable
-                    ? `✓ ${escapeHtml(scored.delivery_status_label || formatEta(eta))}`
-                    : `✕ ${escapeHtml(scored.delivery_status_label || "Not Deliverable")}`
-                }
-              </span>
-            </div>
+              <div class="discount-row">
+                <span class="muted">Delivery Status</span>
+                <span class="pill ${scored.is_deliverable ? "pill-success" : "pill-danger"}">
+                  ${
+                    scored.is_deliverable
+                      ? `✓ ${escapeHtml(scored.delivery_status_label || formatEta(eta))}`
+                      : `✕ ${escapeHtml(scored.delivery_status_label || "Not Deliverable")}`
+                  }
+                </span>
+              </div>
+              <div class="discount-row">
+                <span class="muted">Price Authenticity</span>
+                <span class="pill ${priceSourceMeta.pill}">${escapeHtml(priceSourceMeta.label)}</span>
+              </div>
+              ${
+                scored.stock_alert
+                  ? `
+                <div class="discount-row">
+                  <span class="muted">Availability</span>
+                  <span class="pill ${
+                    scored.stock_alert === "Out of stock" ? "pill-danger" : "pill-warning"
+                  }">
+                    ${escapeHtml(scored.stock_alert)}
+                  </span>
+                </div>
+              `
+                  : ""
+              }
             <div class="discount-row">
               <span class="muted">Cash on Delivery (COD)</span>
               <span>${
@@ -221,24 +289,52 @@ export function renderDealDetailsPage(container, state, handlers) {
             </div>
             <div class="discount-row">
               <span class="muted">Product Rating</span>
-              <span><strong>${o.product_rating.toFixed(1)}★</strong> (${o.product_review_count.toLocaleString()} reviews)</span>
+              <span><strong>${o.product_rating.toFixed(1)}★</strong> (${o.product_review_count.toLocaleString()} customer reviews)</span>
             </div>
             <div class="discount-row">
-              <span class="muted">Seller Trust Rating</span>
-              <span><strong>${o.dealer_rating.toFixed(1)}★</strong> (${o.dealer_review_count.toLocaleString()} seller reviews)</span>
+              <span class="muted">Seller Rating</span>
+              <span><strong>${o.dealer_rating.toFixed(1)}★</strong> (${o.dealer_review_count.toLocaleString()} ratings)</span>
             </div>
+            ${
+              o.available_sizes && o.available_sizes.length
+                ? `<div class="discount-row"><span class="muted">Sizes Available</span><span>${escapeHtml(
+                    o.available_sizes.join(", ")
+                  )}</span></div>`
+                : ""
+            }
+            ${
+              o.fit_type || o.fabric_type
+                ? `<div class="discount-row"><span class="muted">Fit &amp; Material</span><span>${escapeHtml(
+                    [o.fit_type, o.fabric_type].filter(Boolean).join(" · ")
+                  )}</span></div>`
+                : ""
+            }
+            ${
+              o.color_options && o.color_options.length
+                ? `<div class="discount-row"><span class="muted">Colors</span><span>${escapeHtml(
+                    o.color_options.join(", ")
+                  )}</span></div>`
+                : ""
+            }
+            ${
+              o.pack_weight_label
+                ? `<div class="discount-row"><span class="muted">Pack Size &amp; Rate</span><span>${escapeHtml(
+                    o.pack_weight_label
+                  )}${scored.unit_price_label ? ` (${escapeHtml(scored.unit_price_label)})` : ""}</span></div>`
+                : ""
+            }
           </div>
 
           <div class="score-bar-group">
             <div class="score-bar-row">
-              <span class="muted" style="width:82px;">Price Value</span>
+              <span class="muted" style="width:88px;">Price Score</span>
               <div class="score-track"><div class="score-fill" style="width:${Math.round(
                 scored.cost_score
               )}%"></div></div>
               <span class="mono" style="width:36px;text-align:right;">${scored.cost_score.toFixed(0)}</span>
             </div>
             <div class="score-bar-row">
-              <span class="muted" style="width:82px;">Review Trust</span>
+              <span class="muted" style="width:88px;">Review Score</span>
               <div class="score-track"><div class="score-fill" style="width:${Math.round(
                 scored.review_trust_score
               )}%;background:var(--success)"></div></div>
@@ -246,13 +342,15 @@ export function renderDealDetailsPage(container, state, handlers) {
             </div>
           </div>
 
-          ${
-            o.notes
-              ? `<div class="alert alert-info" style="margin:0;"><strong>Seller Note:</strong> ${escapeHtml(
-                  o.notes
-                )}</div>`
-              : ""
-          }
+          <div class="alert alert-info" style="margin:0;">
+            <strong>Price &amp; Link Note:</strong> ${escapeHtml(priceSourceMeta.hint)}
+            ${
+              o.is_direct_product_url
+                ? " Button opens the product page directly."
+                : " Button opens store search for this item."
+            }
+            ${o.notes ? ` <span class="muted">(${escapeHtml(o.notes)})</span>` : ""}
+          </div>
 
           ${
             scored.why_reasons && scored.why_reasons.length
@@ -285,7 +383,10 @@ export function renderDealDetailsPage(container, state, handlers) {
                 return `
                 <div class="alt-seller-card" data-switch-offer="${escapeHtml(ao.id)}" role="button" tabindex="0">
                   <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-                    <strong style="font-size:13px;">${escapeHtml(ao.site_name)}</strong>
+                    <div style="display:flex;align-items:center;gap:7px;min-width:0;">
+                      ${renderSiteMonogram(ao.site_id, ao.site_name, sites, true)}
+                      <strong style="font-size:13px;">${escapeHtml(ao.site_name)}</strong>
+                    </div>
                     <strong class="mono" style="font-size:14px;">${formatMoney(alt.effective_unit_cost, currency)}</strong>
                   </div>
                   <div class="small muted" style="margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
@@ -318,6 +419,10 @@ export function renderDealDetailsPage(container, state, handlers) {
   const bankChk = container.querySelector("#chk-detail-bank-discount");
   if (bankChk) {
     bankChk.addEventListener("change", (e) => handlers.onToggleBankDiscount(e.target.checked));
+  }
+  const waiveFeeChk = container.querySelector("#chk-detail-waive-fee");
+  if (waiveFeeChk) {
+    waiveFeeChk.addEventListener("change", (e) => handlers.onToggleWaiveFee(e.target.checked));
   }
 
   container.querySelectorAll("[data-switch-offer]").forEach((card) => {

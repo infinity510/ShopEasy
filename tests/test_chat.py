@@ -145,3 +145,365 @@ async def test_gemini_groq_and_ollama_free_llm_providers_and_fallback(tmp_path: 
     finally:
         await client.close()
         await mock_http.aclose()
+
+
+async def test_openrouter_free_and_serper_live_shopping(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Ensure env Gemini key doesn't intercept OpenRouter test
+    monkeypatch.setenv("GEMINI_API_KEY", "")
+
+    def llm_handler(request: httpx.Request) -> httpx.Response:
+        if "openrouter.ai/api/v1/chat/completions" in str(request.url):
+            body = json.loads(request.content.decode("utf-8"))
+            assert body["model"] == "openrouter/free"
+            return httpx.Response(
+                200,
+                json={"choices": [{"message": {"content": "OpenRouter recommends BigBasket for Fresh Shimla Apples."}}]},
+            )
+        return httpx.Response(404)
+
+    def shop_handler(request: httpx.Request) -> httpx.Response:
+        if "google.serper.dev/shopping" in str(request.url):
+            body = json.loads(request.content.decode("utf-8"))
+            assert body["gl"] == "in"
+            q = body["q"]
+            if "timeout" in q:
+                raise httpx.ReadTimeout("")
+            if "variantonly" in q:
+                if "500 g" in q:
+                    return httpx.Response(
+                        200,
+                        json={
+                            "shopping": [
+                                {"title": "Kashmiri VariantOnly Apples (500 g)", "source": "JioMart Grocery", "price": "₹120"}
+                            ]
+                        },
+                    )
+                return httpx.Response(
+                    200,
+                    json={
+                        "shopping": [
+                            {"title": "Kashmiri VariantOnly Apples", "source": "Zepto", "price": "₹160"},
+                            {"title": "Kashmiri VariantOnly Apples (1 kg)", "source": "BB Now", "price": "₹210"},
+                        ]
+                    },
+                )
+            return httpx.Response(
+                200,
+                json={
+                    "shopping": [
+                        {
+                            "title": "Fresh Shimla Apples (1 kg)",
+                            "source": "BigBasket",
+                            "link": "https://www.bigbasket.com/pd/10000005/fresho-apple-shimla/",
+                            "price": "₹169",
+                            "originalPrice": "₹210",
+                            "delivery": "Free delivery in 1h ₹199+",
+                            "rating": 4.4,
+                            "ratingCount": 1450,
+                        },
+                        {
+                            "title": "Fresh Shimla Apples (1 kg)",
+                            "source": "BigBasket",
+                            "link": "https://www.bigbasket.com/pd/10000005/fresho-apple-shimla/",
+                            "price": "₹169",
+                        },
+                        {
+                            "title": "Shimla Royal Apples (500 g)",
+                            "source": "Zepto",
+                            "link": None,
+                            "price": "₹95",
+                        },
+                        {
+                            "title": "Shimla Royal Apples (1 kg)",
+                            "source": "Amazon.in",
+                            "link": "https://www.google.com/search?ibp=oshop&q=shimla",
+                            "price": "₹185",
+                            "delivery": "Free delivery",
+                            "rating": 4.3,
+                            "ratingCount": 620,
+                        },
+                        {
+                            "title": "Unrelated Whole Wheat Flour (1 kg)",
+                            "source": "Amazon.in",
+                            "link": "https://www.amazon.in/dp/B00FLOUR99",
+                            "price": "₹55",
+                        },
+                    ]
+                },
+            )
+        return httpx.Response(404)
+
+    llm_client = httpx.AsyncClient(transport=httpx.MockTransport(llm_handler))
+    shop_client = httpx.AsyncClient(transport=httpx.MockTransport(shop_handler))
+    app = create_app(
+        db_path=tmp_path / "openrouter_serper.db",
+        llm_http_client=llm_client,
+        shopping_http_client=shop_client,
+    )
+    client = TestClient(TestServer(app))
+    await client.start_server()
+    try:
+        s_resp = await client.post(
+            "/api/settings",
+            json={"openrouter_api_key": "sk-or-test-5678", "serper_key": "serper-test-9012"},
+        )
+        assert s_resp.status == 200
+        pub = (await s_resp.json())["settings"]
+        assert pub["has_openrouter_key"] is True
+        assert pub["openrouter_key_masked"] == "••••5678"
+        assert pub["has_serper_key"] is True
+        assert pub["serper_key_masked"] == "••••9012"
+
+        cmp_resp = await client.post(
+            "/api/compare",
+            json={
+                "products": [{"name": "fresh shimla apple 1kg", "quantity": 1}],
+                "selected_sites": ["bigbasket", "amazon_in", "zepto"],
+                "location": {"pincode": "560043", "city": "Bengaluru"},
+            },
+        )
+        assert cmp_resp.status == 200
+        cmp_data = await cmp_resp.json()
+        assert "live_api" in cmp_data["data_sources_used"]
+        prod = cmp_data["products"][0]
+        assert prod["eligible_offers"] == 3
+        titles = [o["offer"]["product_title"] for o in prod["offers"]]
+        assert all("Wheat Flour" not in t for t in titles)
+        zepto_offer = next(o for o in prod["offers"] if o["offer"]["site_id"] == "zepto")
+        assert zepto_offer["offer"]["product_url"].startswith("https://www.zeptonow.com/")
+        assert zepto_offer["offer"]["pack_weight_label"] == "500 g"
+        amz_offer = next(o for o in prod["offers"] if o["offer"]["site_id"] == "amazon_in")
+        assert amz_offer["offer"]["product_url"].startswith("https://www.amazon.in/")
+        assert prod["best_overall"]["offer"]["site_id"] == "bigbasket"
+        assert prod["best_overall"]["effective_unit_cost"] == 169.0
+        assert prod["best_overall"]["offer"]["mrp"] == 210.0
+        assert prod["best_overall"]["offer"]["delivery_days"] == 0
+        assert prod["best_overall"]["offer"]["price_source_label"] == "Live Store Quote"
+
+        chat_resp = await (
+            await client.post("/api/chat", json={"message": "Which is cheapest?", "comparison_id": cmp_data["comparison_id"]})
+        ).json()
+        assert chat_resp["provider"] == "openrouter_free"
+        assert "OpenRouter recommends" in chat_resp["reply"]
+
+        # Verify Serper variant fallback + suggested_sites (JioMart, BB Now -> BigBasket)
+        var_resp = await client.post(
+            "/api/compare",
+            json={
+                "products": [{"name": "variantonly apples", "variant": "500 g", "quantity": 1}],
+                "selected_sites": ["zepto", "flipkart"],
+                "location": {"pincode": "560043", "city": "Bengaluru"},
+            },
+        )
+        assert var_resp.status == 200
+        var_prod = (await var_resp.json())["products"][0]
+        assert var_prod["eligible_offers"] == 1
+        assert var_prod["offers"][0]["offer"]["site_id"] == "zepto"
+        assert set(var_prod["suggested_sites"]) >= {"jiomart", "bigbasket"}
+
+        # Verify Serper live quote overrides stale demo catalog price for the same store
+        live_pref_resp = await client.post(
+            "/api/compare",
+            json={
+                "products": [{"name": "fresh shimla apple 1kg", "quantity": 1}],
+                "selected_sites": ["bigbasket"],
+                "location": {"pincode": "560043", "city": "Bengaluru"},
+            },
+        )
+        assert live_pref_resp.status == 200
+        live_offers = (await live_pref_resp.json())["products"][0]["offers"]
+        assert all(o["offer"]["source_mode"] == "live_api" for o in live_offers)
+
+        # Verify transient Serper timeout never shows scary API warnings when catalog deals match
+        timeout_resp = await client.post(
+            "/api/compare",
+            json={
+                "products": [{"name": "besan", "variant": "timeout", "quantity": 1}],
+                "selected_sites": ["bigbasket", "flipkart"],
+                "location": {"pincode": "560043", "city": "Bengaluru"},
+            },
+        )
+        assert timeout_resp.status == 200
+        timeout_prod = (await timeout_resp.json())["products"][0]
+        assert timeout_prod["eligible_offers"] >= 2
+        assert not any("Serper" in w or "temporarily unavailable" in w for w in timeout_prod["warnings"])
+
+        # Verify internal category IDs like 'groceries_staples' never leak into direct store URLs
+        leak_resp = await client.post(
+            "/api/compare",
+            json={
+                "products": [
+                    {
+                        "name": "exotic heirloom dragonfruit",
+                        "category_group": "groceries_staples",
+                        "resolved_intent": "groceries_staples",
+                        "quantity": 1,
+                    }
+                ],
+                "selected_sites": ["zepto"],
+                "location": {"pincode": "560043", "city": "Bengaluru"},
+            },
+        )
+        assert leak_resp.status == 200
+        leak_links = (await leak_resp.json())["products"][0]["direct_store_links"]
+        assert leak_links and "groceries_staples" not in leak_links[0]["url"]
+        assert "dragonfruit" in leak_links[0]["url"]
+
+        # Verify resolved_intent live Serper retry finds fresh apples instead of showing product-not-found
+        async def apple_shop_handler(request: httpx.Request) -> httpx.Response:
+            body = json.loads(request.content.decode("utf-8"))
+            q = body.get("q", "")
+            if q.lower() == "apple":
+                return httpx.Response(
+                    200,
+                    json={
+                        "shopping": [
+                            {"title": "Apple iPhone 16 (128GB)", "source": "Flipkart", "price": "₹74,900"},
+                            {"title": "Apple Watch Series 10", "source": "Croma", "price": "₹46,900"},
+                        ]
+                    },
+                )
+            if "fresh apple fruit" in q.lower():
+                return httpx.Response(
+                    200,
+                    json={
+                        "shopping": [
+                            {
+                                "title": "Apple Shimla 1 kg (Value Pack)",
+                                "source": "JioMart Grocery",
+                                "link": "https://www.jiomart.com/p/groceries/apple-shimla-1kg/123",
+                                "price": "₹99",
+                            },
+                            {
+                                "title": "fresho! Royal Gala Apple 4 pcs",
+                                "source": "BigBasket",
+                                "link": "https://www.bigbasket.com/pd/10000005/fresho-apple/",
+                                "price": "₹169",
+                            },
+                        ]
+                    },
+                )
+            return httpx.Response(200, json={"shopping": []})
+
+        apple_shop = httpx.AsyncClient(transport=httpx.MockTransport(apple_shop_handler))
+        apple_app = create_app(db_path=tmp_path / "apple_retry.db", shopping_http_client=apple_shop)
+        apple_client = TestClient(TestServer(apple_app))
+        await apple_client.start_server()
+        try:
+            await apple_client.post("/api/settings", json={"serper_key": "serper-test-apple"})
+            apple_resp = await apple_client.post(
+                "/api/compare",
+                json={
+                    "products": [
+                        {
+                            "name": "apple",
+                            "category_group": "groceries_staples",
+                            "resolved_intent": "fresh apple fruit",
+                            "quantity": 1,
+                        }
+                    ],
+                    "selected_sites": ["jiomart", "bigbasket", "flipkart"],
+                    "location": {"pincode": "560043", "city": "Bengaluru"},
+                },
+            )
+            assert apple_resp.status == 200
+            ap = (await apple_resp.json())["products"][0]
+            assert ap["eligible_offers"] == 2
+            titles = {o["offer"]["product_title"] for o in ap["offers"]}
+            assert "Apple Shimla 1 kg (Value Pack)" in titles
+            assert "fresho! Royal Gala Apple 4 pcs" in titles
+            assert not any("no matching products" in w.lower() or "none matched" in w.lower() for w in ap["warnings"])
+        finally:
+            await apple_client.close()
+            await apple_shop.aclose()
+
+        # Verify Google Web-Index store fallback extracts Blinkit/BigBasket indexed prices & direct URLs
+        from app.connectors.serper_shopping import _extract_web_price_and_mrp
+
+        assert _extract_web_price_and_mrp(
+            "Daawat Rozana Gold Basmati Rice (Medium Grain). Select Unit. 1 kg. ₹124. MRP ₹125. 22% OFF. 2 x 1 kg. ₹193.",
+            "1 kg",
+        ) == (124.0, 125.0, "1 kg")
+        assert _extract_web_price_and_mrp(
+            "Fortune 100% Chana Dal Besan (1 kg) 12 mins 24% OFF ₹68 MRP ₹90.",
+            "1 kg",
+            query_name="besan",
+        ) == (68.0, 90.0, "1 kg")
+        # Must ignore 'People Also Bought' carousel prices like '500 g. Desi Tomato ... ₹21' when querying paneer
+        assert _extract_web_price_and_mrp(
+            "Heritage Fresh Paneer ... Country Delight 40 g Paneer. 8 mins. ₹136. ... 500 g. Desi Tomato (Tamatar). 8 mins. 16% OFF. ₹21. MRP ₹25.",
+            "500 g",
+            query_name="paneer",
+        )[:2] == (136.0, None)
+        assert _extract_web_price_and_mrp(
+            "Buy Daawat Rozana Super Basmati Rice for Rs.75 online. 1 kg (₹72/1kg) 5 kg (₹85/1kg)",
+            "1 kg",
+        )[:2] == (75.0, None)
+        assert _extract_web_price_and_mrp("Daawat Rozana Gold 1 kg ₹12400₹12400")[:2] == (None, None)
+
+        async def web_index_handler(request: httpx.Request) -> httpx.Response:
+            body = json.loads(request.content.decode("utf-8"))
+            q = body.get("q", "")
+            if "/shopping" in str(request.url):
+                return httpx.Response(200, json={"shopping": []})
+            if "site:blinkit.com" in q:
+                return httpx.Response(
+                    200,
+                    json={
+                        "organic": [
+                            {
+                                "title": "Daawat Rozana Gold Basmati Rice (Medium Grain) Price",
+                                "link": "https://blinkit.com/prn/daawat-rozana-gold-basmati-rice-tibar-medium-grain/prid/10973?srsltid=abc123",
+                                "snippet": "Daawat Rozana Gold Basmati Rice. Select Unit. 1 kg. ₹124. MRP ₹125. 22% OFF. 2 x 1 kg. ₹193.",
+                            }
+                        ]
+                    },
+                )
+            if "site:bigbasket.com" in q:
+                return httpx.Response(
+                    200,
+                    json={
+                        "organic": [
+                            {
+                                "title": "Daawat Rozana Gold Basmati Rice 1 kg Pouch",
+                                "link": "https://www.bigbasket.com/pd/255849/daawat-basmati-rice-rozana-gold-1-kg-pouch/",
+                                "rating": 4.0,
+                                "ratingCount": 9782,
+                                "snippet": "Rs 114 Pouch MRP: Rs 125.",
+                            }
+                        ]
+                    },
+                )
+            return httpx.Response(200, json={"organic": []})
+
+        idx_shop = httpx.AsyncClient(transport=httpx.MockTransport(web_index_handler))
+        idx_app = create_app(db_path=tmp_path / "web_index.db", shopping_http_client=idx_shop)
+        idx_client = TestClient(TestServer(idx_app))
+        await idx_client.start_server()
+        try:
+            await idx_client.post("/api/settings", json={"serper_key": "serper-test-idx"})
+            idx_resp = await idx_client.post(
+                "/api/compare",
+                json={
+                    "products": [{"name": "Daawat Rozana Gold Basmati Rice 1 kg", "preferences": {"weight": "1 kg"}, "quantity": 1}],
+                    "selected_sites": ["blinkit", "bigbasket"],
+                    "location": {"pincode": "560043", "city": "Bengaluru"},
+                },
+            )
+            assert idx_resp.status == 200
+            idx_prod = (await idx_resp.json())["products"][0]
+            by_site = {o["offer"]["site_id"]: o["offer"] for o in idx_prod["offers"] if not o["filtered_out"]}
+            assert by_site["blinkit"]["source_mode"] == "live_api"
+            assert by_site["blinkit"]["price_source_label"] == "Store Index Quote"
+            assert by_site["blinkit"]["listed_price"] == 124.0
+            assert by_site["blinkit"]["mrp"] == 125.0
+            assert by_site["blinkit"]["product_url"] == "https://blinkit.com/prn/daawat-rozana-gold-basmati-rice-tibar-medium-grain/prid/10973"
+            assert by_site["bigbasket"]["listed_price"] == 114.0
+            assert by_site["bigbasket"]["product_review_count"] == 9782
+        finally:
+            await idx_client.close()
+            await idx_shop.aclose()
+    finally:
+        await client.close()
+        await llm_client.aclose()
+        await shop_client.aclose()

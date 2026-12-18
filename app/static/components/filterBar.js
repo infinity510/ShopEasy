@@ -4,7 +4,7 @@ const TIER_OPTIONS = [
   { id: "brand_official", label: "Brand Official" },
   { id: "platform_assured", label: "Prime / F-Assured" },
   { id: "verified_seller", label: "Verified Seller" },
-  { id: "third_party", label: "3P Seller" },
+  { id: "third_party", label: "Marketplace Seller" },
 ];
 
 const REVIEW_PRESETS = [
@@ -68,6 +68,7 @@ function _countActiveFilters(f) {
   if (f.fulfillment_tiers && f.fulfillment_tiers.length) count++;
   if (f.assured_only) count++;
   if (f.cod_only) count++;
+  if (!f.include_demo) count++;
   if (!f.deliverable_only) count++;
   if (!f.in_stock_only) count++;
   if (f.max_delivery_days != null) count++;
@@ -109,13 +110,21 @@ export function renderFilterBar(container, state, handlers) {
     <div class="toolbar-card">
       <div class="priority-bar">
         <div class="priority-pills">
-          <span class="small" style="font-weight:700;margin-right:4px;">Rank by:</span>
+          <span class="small" style="font-weight:700;margin-right:4px;">Prioritize:</span>
           <button class="preset-btn ${activePreset === "balanced" ? "active" : ""}" data-preset="balanced" type="button">Balanced</button>
           <button class="preset-btn ${activePreset === "budget" ? "active" : ""}" data-preset="budget" type="button">Lowest Cost</button>
           <button class="preset-btn ${activePreset === "trust" ? "active" : ""}" data-preset="trust" type="button">Best Reviews</button>
         </div>
 
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <button
+            id="btn-toggle-live-only"
+            class="btn ${!filters.include_demo ? "btn-primary" : "btn-secondary"} btn-sm"
+            type="button"
+            title="Show only real-time & store-indexed prices (hide static catalog estimates)"
+          >
+            ${!filters.include_demo ? "✓ Live Prices Only" : "Live Prices Only"}
+          </button>
           <button id="btn-toggle-filters" class="btn ${showFiltersDrawer ? "btn-primary" : "btn-secondary"} btn-sm" type="button">
             Filters${activeFilterCount ? ` (${activeFilterCount})` : ""} ${showFiltersDrawer ? "▴" : "▾"}
           </button>
@@ -231,11 +240,11 @@ export function renderFilterBar(container, state, handlers) {
 
           <!-- Group 5: Prime / F-Assured & Seller Badges -->
           <div class="filter-group-box">
-            <div class="filter-group-title"><span>5. Prime / F-Assured &amp; Seller Tier</span></div>
+            <div class="filter-group-title"><span>5. Prime / F-Assured &amp; Seller Type</span></div>
             <div class="selectable-chips">
               <button id="btn-tier-all" class="select-pill ${
                 selectedTierSet.size === 0 ? "active" : ""
-              }" type="button">All Tiers</button>
+              }" type="button">All Sellers</button>
               ${TIER_OPTIONS.map((t) => {
                 const active = selectedTierSet.has(t.id);
                 return `<button class="select-pill tier-chip ${
@@ -267,6 +276,12 @@ export function renderFilterBar(container, state, handlers) {
               <button id="chip-bank" class="select-pill ${
                 weights.apply_bank_discount ? "active" : ""
               }" type="button">Bank Offers</button>
+              <button id="chip-waive-fee" class="select-pill ${
+                weights.waive_small_order_fee ? "active" : ""
+              }" type="button" title="Ignore ₹15–₹49 small-order fee (when cart reaches free-delivery threshold)">Free Delivery Cart (Waive ≤₹49 fee)</button>
+              <button id="chip-live-only" class="select-pill ${
+                !filters.include_demo ? "active" : ""
+              }" type="button">Live Prices Only</button>
             </div>
             <div style="margin-top:4px;">
               <input id="weight-cost-slider" class="range-input" type="range" min="0" max="100" step="5" value="${costPct}" title="Adjust Cost vs Review priority" />
@@ -287,6 +302,9 @@ export function renderFilterBar(container, state, handlers) {
     });
   });
 
+  container.querySelector("#btn-toggle-live-only").addEventListener("click", () => {
+    handlers.onFiltersChange({ ...filters, include_demo: !filters.include_demo });
+  });
   container.querySelector("#btn-toggle-filters").addEventListener("click", handlers.onToggleFiltersDrawer);
   const clearQuick = container.querySelector("#btn-clear-filters-quick");
   if (clearQuick) clearQuick.addEventListener("click", handlers.onResetFilters);
@@ -395,6 +413,12 @@ export function renderFilterBar(container, state, handlers) {
   });
   container.querySelector("#chip-bank").addEventListener("click", () => {
     handlers.onWeightsChange({ ...weights, apply_bank_discount: !weights.apply_bank_discount });
+  });
+  container.querySelector("#chip-waive-fee").addEventListener("click", () => {
+    handlers.onWeightsChange({ ...weights, waive_small_order_fee: !weights.waive_small_order_fee });
+  });
+  container.querySelector("#chip-live-only").addEventListener("click", () => {
+    handlers.onFiltersChange({ ...filters, include_demo: !filters.include_demo });
   });
   container.querySelector("#weight-cost-slider").addEventListener("input", (e) => {
     const cw = Number(e.target.value) / 100;

@@ -24,13 +24,20 @@ async def test_index_and_all_static_modules_served(tmp_path: Path) -> None:
     try:
         resp = await client.get("/")
         assert resp.status == 200
+        assert "no-store" in resp.headers.get("Cache-Control", "")
         html = await resp.text()
         assert "ShopEasy" in html
 
         # Verify stylesheet & root entrypoint
         css_resp = await client.get("/static/styles.css")
         assert css_resp.status == 200
+        assert "no-store" in css_resp.headers.get("Cache-Control", "")
         assert "text/css" in css_resp.headers.get("Content-Type", "")
+        assert "/static/assets/hero-bg.jpg" in await css_resp.text()
+
+        hero_img_resp = await client.get("/static/assets/hero-bg.jpg")
+        assert hero_img_resp.status == 200
+        assert "image/jpeg" in hero_img_resp.headers.get("Content-Type", "")
 
         js_resp = await client.get("/static/app.js")
         assert js_resp.status == 200
@@ -62,12 +69,55 @@ async def test_index_and_all_static_modules_served(tmp_path: Path) -> None:
         assert 'id="btn-detect-loc"' in pq_text
         assert 'id="loc-city"' not in pq_text
         assert "QUICK_LOCATIONS" not in pq_text
+        assert 'id="prod-qty-input"' not in pq_text
+        assert 'data-action="inc"' not in pq_text
+        assert 'data-action="dec"' not in pq_text
+        assert "limited_stock_label" in pq_text
+        assert "Quick Bundles" not in pq_text
+        assert "search-stage-card" in pq_text
+        assert "PIN Code or City" in pq_text
+        assert "quick-example-chip" not in pq_text
+        assert "Popular searches" not in pq_text
+        assert "store-preview-strip" in pq_text
+        assert 'replace(/\\D/g' not in pq_text
 
         site_resp = await client.get("/static/components/siteSelector.js")
         assert site_resp.status == 200
         site_text = await site_resp.text()
         assert "is_deliverable" in site_text
-        assert "btn-toggle-unavailable-sites" in site_text
+        assert "is_category_compatible" in site_text
+        assert "btn-toggle-unavailable-sites" not in site_text
+        assert "p.quantity > 1" in site_text
+        assert "renderSiteMonogram" in site_text
+
+        logos_resp = await client.get("/static/components/siteLogos.js")
+        assert logos_resp.status == 200
+        logos_text = await logos_resp.text()
+        for sid in (
+            "flipkart",
+            "amazon_in",
+            "milkbasket",
+            "dmart_ready",
+            "country_delight",
+            "zepto",
+            "blinkit",
+            "swiggy_instamart",
+            "bigbasket",
+            "croma",
+            "reliance_digital",
+            "vijay_sales",
+            "tata_cliq",
+            "jiomart",
+            "meesho",
+            "snapdeal",
+            "myntra",
+            "ajio",
+            "nykaa",
+            "purplle",
+            "firstcry",
+        ):
+            assert f"{sid}:" in logos_text
+        assert "<svg" in logos_text
 
         # Ensure general-public UI hides developer/API key config sections
         for fname, forbidden in [
@@ -79,16 +129,56 @@ async def test_index_and_all_static_modules_served(tmp_path: Path) -> None:
             for marker in forbidden:
                 assert marker not in txt, f"Unexpected API config marker '{marker}' in {fname}"
 
+        # Verify India-only INR formatting and zero foreign currency options in frontend UI
+        utils_text = await (await client.get("/static/utils.js")).text()
+        for foreign in ("USD", "EUR", "€"):
+            assert foreign not in utils_text
+        settings_text = await (await client.get("/static/components/settingsModal.js")).text()
+        for foreign in ("USD", "EUR", "€"):
+            assert foreign not in settings_text
+        assert "Country &amp; Currency" not in settings_text
+        assert "Saved Custom Seller Quotes" not in settings_text
+        assert 'id="pref-location-input"' in settings_text
+        assert "Default Shopping Websites" in settings_text
+        assert 'id="btn-save-preferences"' in settings_text
+        assert "/api/location/resolve?q=" in app_js
+        assert "default_sites" in app_js
+
         # Verify Option 2 layout + Page 4 Deal Details + Page 3 inline PIN Auto-detect
         ws_text = await (await client.get("/static/components/winnerSummary.js")).text()
         assert "podium-grid" in ws_text
+        assert "stock_alert" in ws_text
         dm_text = await (await client.get("/static/components/dealerMatrix.js")).text()
         assert "deal-strip-list" in dm_text
+        assert "stock_alert" in dm_text
+        assert "is_direct_product_url" in dm_text
+        assert "All Stores (" not in dm_text
         dd_text = await (await client.get("/static/components/dealDetails.js")).text()
         assert "All Discounts" in dd_text
         assert "chk-detail-bank-discount" in dd_text
+        assert "stock_alert" in dd_text
+        assert "Price Authenticity" in dd_text
+        assert "is_direct_product_url" in dd_text
         assert 'id="res-pin-input"' in app_js
         assert 'id="btn-res-detect-loc"' in app_js
+        for removed_id in ("btn-res-add-quote", "btn-res-csv", "btn-res-json", "btn-empty-add-quote"):
+            assert removed_id not in app_js
+        assert not (STATIC_DIR / "components" / "customOfferModal.js").exists()
+        co_text = await (await client.get("/static/components/categoryOptions.js")).text()
+        assert "opt-choice-pill" in co_text
+        assert "opt-intent-pill" in co_text
+        assert "btn-switch-intent" in ws_text
+        assert "btn-show-all-weights" in ws_text
+        assert "btn-show-all-weights" in app_js
+        assert "ShopEasy AI Choice" in ws_text
+        assert "~Est." in ws_text
+        assert "~Est." in dm_text
+        assert "Direct Store Search Links Ready" in ws_text
+        assert "directLinks.length > 0" in dm_text
+        assert "chk-detail-waive-fee" in dd_text
+        fb_text = await (await client.get("/static/components/filterBar.js")).text()
+        assert "btn-toggle-live-only" in fb_text
+        assert "chip-waive-fee" in fb_text
     finally:
         await client.close()
 

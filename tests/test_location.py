@@ -244,6 +244,8 @@ async def test_api_location_resolve_and_auto_detect(tmp_path: Path) -> None:
         assert d1["pincode"] == "560043"
         assert d1["city"] == "Bengaluru"
         assert d1["zone"] == "metro"
+        assert d1["label"] == "Bengaluru (560043)"
+        assert "Metro" not in d1["label"]
 
         # 2. Enriched PIN resolution via India Post mock (403001)
         r2 = await client.get("/api/location/resolve?pincode=403001")
@@ -307,19 +309,44 @@ async def test_api_sites_filtered_by_location_deliverability(tmp_path: Path) -> 
     client = TestClient(TestServer(app))
     await client.start_server()
     try:
-        # Without location -> all 16 deliverable
+        # Without location -> all 21 built-in Indian stores deliverable
         r_all = await client.get("/api/sites")
         assert r_all.status == 200
         d_all = await r_all.json()
-        assert len(d_all["sites"]) == 16
-        assert d_all["deliverable_count"] == 16
+        assert len(d_all["sites"]) == 21
+        assert d_all["deliverable_count"] == 21
 
-        # Bengaluru metro (560043): Zepto delivers, Vijay Sales does not (west/north/hyderabad)
+        # Bengaluru metro (560043): Zepto & Milkbasket deliver; Vijay Sales does not (west/north/hyderabad)
         r_blr = await client.get("/api/sites?pincode=560043")
         assert r_blr.status == 200
         blr_map = {s["id"]: s for s in (await r_blr.json())["sites"]}
         assert blr_map["zepto"]["is_deliverable"] is True
+        assert blr_map["milkbasket"]["is_deliverable"] is True
+        assert blr_map["dmart_ready"]["is_deliverable"] is True
+        assert blr_map["country_delight"]["is_deliverable"] is True
         assert blr_map["vijay_sales"]["is_deliverable"] is False
+
+        # Category filtering: groceries exclude Myntra/Ajio/Croma while keeping Milkbasket/BigBasket/DMart/Flipkart
+        r_groc = await client.get("/api/sites?pincode=560043&categories=groceries_staples")
+        assert r_groc.status == 200
+        groc_map = {s["id"]: s for s in (await r_groc.json())["sites"]}
+        assert groc_map["milkbasket"]["is_deliverable"] is True
+        assert groc_map["milkbasket"]["is_category_compatible"] is True
+        assert groc_map["bigbasket"]["is_category_compatible"] is True
+        assert groc_map["myntra"]["is_category_compatible"] is False
+        assert groc_map["ajio"]["is_category_compatible"] is False
+        assert groc_map["croma"]["is_category_compatible"] is False
+
+        # Category filtering: apparel excludes grocery-only apps (BigBasket/Milkbasket/DMart/Country Delight)
+        r_cloth = await client.get("/api/sites?pincode=560043&categories=apparel_top")
+        assert r_cloth.status == 200
+        cloth_map = {s["id"]: s for s in (await r_cloth.json())["sites"]}
+        assert cloth_map["myntra"]["is_category_compatible"] is True
+        assert cloth_map["ajio"]["is_category_compatible"] is True
+        assert cloth_map["firstcry"]["is_category_compatible"] is True
+        assert cloth_map["bigbasket"]["is_category_compatible"] is False
+        assert cloth_map["milkbasket"]["is_category_compatible"] is False
+        assert cloth_map["country_delight"]["is_category_compatible"] is False
 
         # Jaipur tier-2 (302001): Vijay Sales delivers (north) and Blinkit delivers; Zepto is metro-only
         r_jpr = await client.get("/api/sites?pincode=302001")
@@ -338,8 +365,9 @@ async def test_api_sites_filtered_by_location_deliverability(tmp_path: Path) -> 
         assert shl_map["amazon_in"]["is_deliverable"] is True
         assert shl_map["zepto"]["is_deliverable"] is False
         assert shl_map["blinkit"]["is_deliverable"] is False
+        assert shl_map["milkbasket"]["is_deliverable"] is False
         assert shl_map["croma"]["is_deliverable"] is False
-        assert shl_data["deliverable_count"] == 7
+        assert shl_data["deliverable_count"] == 9
 
         # Suggested unselected sites in compare also respect location serviceability
         cmp_resp = await client.post(
@@ -357,3 +385,68 @@ async def test_api_sites_filtered_by_location_deliverability(tmp_path: Path) -> 
         assert "bigbasket" not in suggested
     finally:
         await client.close()
+
+
+async def test_city_names_and_typos_resolve_with_fuzzy_and_llm_agent(tmp_path: Path) -> None:
+    def llm_handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "generativelanguage.googleapis.com/v1/interactions" in url:
+            body = json.loads(request.content.decode("utf-8"))
+            txt = body.get("input", "")
+            if "Silicon city of india" in txt:
+                return httpx.Response(
+                    200,
+                    json={
+                        "steps": [
+                            {
+                                "type": "model_output",
+                                "content": [
+                                    {"type": "text", "text": '{"city": "Bengaluru", "pincode": "560001"}'}
+                                ],
+                            }
+                        ]
+                    },
+                )
+        return httpx.Response(404)
+
+    import json
+
+    mock_llm = httpx.AsyncClient(transport=httpx.MockTransport(llm_handler))
+    app = create_app(db_path=tmp_path / "city_typo.db", llm_http_client=mock_llm)
+    client = TestClient(TestServer(app))
+    await client.start_server()
+    try:
+        await client.post("/api/settings", json={"gemini_api_key": "test_gemini_key"})
+
+        # Exact & typo city names resolve deterministically to canonical city + PIN
+        for raw, expected_city, expected_pin in [
+            ("Banglore", "Bengaluru", "560001"),
+            ("Mubai", "Mumbai", "400001"),
+            ("Dehlhi", "New Delhi", "110001"),
+            ("Hydrabad", "Hyderabad", "500001"),
+            ("Kolkatta", "Kolkata", "700001"),
+            ("jaipur", "Jaipur", "302001"),
+        ]:
+            res = await client.get(f"/api/location/resolve?q={raw}")
+            assert res.status == 200
+            d = await res.json()
+            assert d["city"] == expected_city, f"Failed for {raw}: {d}"
+            assert d["pincode"] == expected_pin
+
+        # Sites endpoint filters cleanly by city name too
+        s_resp = await client.get("/api/sites?q=Shillong")
+        assert s_resp.status == 200
+        s_data = await s_resp.json()
+        assert "Shillong" in s_data["resolved_location_label"]
+        assert s_data["deliverable_count"] == 9
+
+        # Heavy nickname/descriptive input falls back to integrated LLM agent
+        ai_res = await client.get("/api/location/resolve?q=Silicon%20city%20of%20india")
+        assert ai_res.status == 200
+        ai_data = await ai_res.json()
+        assert ai_data["city"] == "Bengaluru"
+        assert ai_data["pincode"] == "560001"
+        assert ai_data["provider"] == "gemini_free"
+    finally:
+        await client.close()
+        await mock_llm.aclose()
