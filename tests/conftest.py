@@ -13,3 +13,4 @@ def _isolate_env_api_keys(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
     monkeypatch.delenv("SERPAPI_KEY", raising=False)
     monkeypatch.delenv("SERPER_API_KEY", raising=False)
+    monkeypatch.setenv("SHOPEASY_DISABLE_BROWSER_ENGINE", "1")

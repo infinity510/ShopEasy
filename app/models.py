@@ -64,6 +64,8 @@ class DealerOffer(BaseModel):
     mrp: float = Field(..., gt=0)
     listed_price: float = Field(..., gt=0)
     shipping_fee: float = Field(default=0.0, ge=0)
+    shipping_fee_verified: bool = True
+    shipping_fee_note: str = ""
     bank_discount: float = Field(default=0.0, ge=0)
     bank_offer_text: str = ""
     currency: str = "INR"
@@ -128,6 +130,7 @@ class ComparisonFilters(BaseModel):
     include_demo: bool = True
     include_live_api: bool = True
     include_manual: bool = True
+    use_browser_engine: bool = True
 
 
 class ScoredOffer(BaseModel):
@@ -282,6 +285,8 @@ class CustomOfferCreate(BaseModel):
     mrp: Optional[float] = Field(default=None, gt=0)
     listed_price: float = Field(..., gt=0)
     shipping_fee: float = Field(default=0.0, ge=0)
+    shipping_fee_verified: bool = True
+    shipping_fee_note: str = ""
     bank_discount: float = Field(default=0.0, ge=0)
     bank_offer_text: str = ""
     product_rating: float = Field(default=4.2, ge=0, le=5)
@@ -363,3 +368,10 @@ class UserPreferencesUpdate(BaseModel):
 
 class ParseUrlRequest(BaseModel):
     url: str = Field(..., min_length=8, max_length=2000)
+
+
+class VerifyLiveOfferRequest(BaseModel):
+    comparison_id: str = Field(..., min_length=1)
+    product_index: int = Field(default=0, ge=0)
+    offer_id: str = Field(..., min_length=1)
+    force_refresh: bool = True

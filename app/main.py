@@ -25,6 +25,11 @@ from app.auth import (
     verify_session_cookie,
 )
 from app.config import APP_NAME, DB_PATH, DEFAULT_CURRENCY, HOST, PORT, SCORING_PRESETS
+from app.connectors.browser_engine import (
+    ChromiumEngine,
+    get_browser_engine,
+    shutdown_browser_engine,
+)
 from app.connectors.demo_catalog import SAMPLE_BASKETS, get_catalog_suggestions
 from app.connectors.url_metadata import parse_product_url
 from app.db import Database
@@ -52,6 +57,7 @@ from app.models import (
     SearchAnalyzeRequest,
     SettingsUpdate,
     UserPreferencesUpdate,
+    VerifyLiveOfferRequest,
 )
 from app.service import ComparisonService, comparison_to_csv
 
@@ -90,12 +96,14 @@ def create_app(
     llm_http_client: Optional[httpx.AsyncClient] = None,
     location_http_client: Optional[httpx.AsyncClient] = None,
     shopping_http_client: Optional[httpx.AsyncClient] = None,
+    browser_engine: Optional[ChromiumEngine] = None,
 ) -> web.Application:
     db = Database(db_path)
     service = ComparisonService(
         db,
         llm_http_client=llm_http_client,
         shopping_http_client=shopping_http_client,
+        browser_engine=browser_engine,
     )
 
     app = web.Application()
@@ -143,6 +151,7 @@ def create_app(
                     "manual_entry": True,
                     "url_metadata": True,
                     "live_api": settings["has_serpapi_key"] or settings["has_serper_key"],
+                    "browser_engine": (browser_engine or get_browser_engine()).available,
                     "google_oauth": settings["google_oauth_configured"],
                     "google_gis": settings["google_gis_configured"],
                 },
@@ -465,6 +474,14 @@ def create_app(
             return _json_error("Comparison ID not found", 404)
         return web.json_response(updated.model_dump())
 
+    async def verify_live_offer(request: web.Request) -> web.Response:
+        user = get_current_user(request, db)
+        req = await _parse_model(request, VerifyLiveOfferRequest)
+        result = await service.verify_live_offer(req, user_id=user.id)
+        if result.get("status") == "not_found":
+            return _json_error(str(result.get("message") or "Offer not found"), 404)
+        return web.json_response(result)
+
     # --- URL Metadata & Custom Offers ---
     async def parse_url(request: web.Request) -> web.Response:
         user = get_current_user(request, db)
@@ -681,6 +698,7 @@ def create_app(
     app.router.add_post("/api/compare", compare)
     app.router.add_post("/api/rescore", rescore)
     app.router.add_post("/api/offers/parse-url", parse_url)
+    app.router.add_post("/api/offers/verify-live", verify_live_offer)
     app.router.add_get("/api/offers/custom", list_custom_offers)
     app.router.add_post("/api/offers/custom", add_custom_offer)
     app.router.add_delete("/api/offers/custom/{offer_id}", delete_custom_offer)
@@ -695,6 +713,13 @@ def create_app(
     app.router.add_post("/api/settings", update_settings)
     app.router.add_static("/static/", STATIC_DIR, show_index=False)
 
+    async def _shutdown_browser(_: web.Application) -> None:
+        if browser_engine is not None:
+            await browser_engine.close()
+        else:
+            await shutdown_browser_engine()
+
+    app.on_cleanup.append(_shutdown_browser)
     return app
 
 

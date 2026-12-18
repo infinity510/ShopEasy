@@ -270,7 +270,8 @@ async def test_openrouter_free_and_serper_live_shopping(tmp_path: Path, monkeypa
         titles = [o["offer"]["product_title"] for o in prod["offers"]]
         assert all("Wheat Flour" not in t for t in titles)
         zepto_offer = next(o for o in prod["offers"] if o["offer"]["site_id"] == "zepto")
-        assert zepto_offer["offer"]["product_url"].startswith("https://www.zeptonow.com/")
+        assert zepto_offer["offer"]["product_url"].startswith("https://www.zepto")
+        assert "kg" not in zepto_offer["offer"]["product_url"].lower()
         assert zepto_offer["offer"]["pack_weight_label"] == "500 g"
         amz_offer = next(o for o in prod["offers"] if o["offer"]["site_id"] == "amazon_in")
         assert amz_offer["offer"]["product_url"].startswith("https://www.amazon.in/")
@@ -441,11 +442,35 @@ async def test_openrouter_free_and_serper_live_shopping(tmp_path: Path, monkeypa
         )[:2] == (75.0, None)
         assert _extract_web_price_and_mrp("Daawat Rozana Gold 1 kg ₹12400₹12400")[:2] == (None, None)
 
+        from app.connectors.demo_catalog import build_store_search_url
+
+        zepto_url = build_store_search_url("zepto", "Farmley California Almonds 1 kg")
+        assert zepto_url == "https://www.zepto.com/search?query=Farmley+California+Almonds"
+        assert "+kg" not in zepto_url
+
         async def web_index_handler(request: httpx.Request) -> httpx.Response:
             body = json.loads(request.content.decode("utf-8"))
             q = body.get("q", "")
             if "/shopping" in str(request.url):
                 return httpx.Response(200, json={"shopping": []})
+            if "site:zepto.com" in q:
+                return httpx.Response(
+                    200,
+                    json={
+                        "organic": [
+                            {
+                                "title": "Farmley Premium California Almonds (Badam) - Zepto",
+                                "link": "https://www.zepto.com/pn/farmley-premium-california-almonds-badam/pvid/3f4492da-fe0a-411b-9e6c-eb6328850feb?srsltid=abc",
+                                "snippet": "Net quantity - 1 pack (1 kg) ₹840 MRP ₹1359.",
+                            },
+                            {
+                                "title": "Farmley California Almonds - Zepto",
+                                "link": "https://www.zepto.com/pn/oos/pvid/000",
+                                "snippet": "1 kg ₹799 Currently Out of Stock.",
+                            },
+                        ]
+                    },
+                )
             if "site:blinkit.com" in q:
                 return httpx.Response(
                     200,
@@ -500,6 +525,23 @@ async def test_openrouter_free_and_serper_live_shopping(tmp_path: Path, monkeypa
             assert by_site["blinkit"]["product_url"] == "https://blinkit.com/prn/daawat-rozana-gold-basmati-rice-tibar-medium-grain/prid/10973"
             assert by_site["bigbasket"]["listed_price"] == 114.0
             assert by_site["bigbasket"]["product_review_count"] == 9782
+
+            z_resp = await idx_client.post(
+                "/api/compare",
+                json={
+                    "products": [{"name": "Farmley California Almonds 1 kg", "preferences": {"weight": "1 kg"}, "quantity": 1}],
+                    "selected_sites": ["zepto"],
+                    "location": {"pincode": "560043", "city": "Bengaluru"},
+                },
+            )
+            assert z_resp.status == 200
+            z_prod = (await z_resp.json())["products"][0]
+            assert z_prod["eligible_offers"] == 1
+            zo = z_prod["offers"][0]["offer"]
+            assert zo["listed_price"] == 840.0
+            assert zo["mrp"] == 1359.0
+            assert zo["in_stock"] is True
+            assert zo["product_url"] == "https://www.zepto.com/pn/farmley-premium-california-almonds-badam/pvid/3f4492da-fe0a-411b-9e6c-eb6328850feb"
         finally:
             await idx_client.close()
             await idx_shop.aclose()

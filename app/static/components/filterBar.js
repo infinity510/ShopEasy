@@ -69,6 +69,7 @@ function _countActiveFilters(f) {
   if (f.assured_only) count++;
   if (f.cod_only) count++;
   if (!f.include_demo) count++;
+  if (f.use_browser_engine === false) count++;
   if (!f.deliverable_only) count++;
   if (!f.in_stock_only) count++;
   if (f.max_delivery_days != null) count++;
@@ -76,7 +77,7 @@ function _countActiveFilters(f) {
 }
 
 export function renderFilterBar(container, state, handlers) {
-  const { weights, filters, comparison, currency, showFiltersDrawer, showCustomPrice } = state;
+  const { weights, filters, comparison, currency, showFiltersDrawer, showCustomPrice, isComparing } = state;
   const costPct = Math.round(weights.cost_weight * 100);
   const reviewPct = 100 - costPct;
   const activePreset =
@@ -117,6 +118,19 @@ export function renderFilterBar(container, state, handlers) {
         </div>
 
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <button
+            id="btn-refresh-live-prices"
+            class="btn btn-secondary btn-sm"
+            type="button"
+            ${isComparing ? "disabled" : ""}
+            title="Reload prices dynamically from live store webpages &amp; search"
+          >
+            ${
+              isComparing
+                ? `<span class="btn-spinner" aria-hidden="true"></span>Refreshing Live...`
+                : "↻ Refresh Live Prices"
+            }
+          </button>
           <button
             id="btn-toggle-live-only"
             class="btn ${!filters.include_demo ? "btn-primary" : "btn-secondary"} btn-sm"
@@ -282,6 +296,9 @@ export function renderFilterBar(container, state, handlers) {
               <button id="chip-live-only" class="select-pill ${
                 !filters.include_demo ? "active" : ""
               }" type="button">Live Prices Only</button>
+              <button id="chip-browser-engine" class="select-pill ${
+                filters.use_browser_engine !== false ? "active" : ""
+              }" type="button" title="Load accessible store webpages dynamically inside ShopEasy's Chromium engine">Dynamic Website Engine</button>
             </div>
             <div style="margin-top:4px;">
               <input id="weight-cost-slider" class="range-input" type="range" min="0" max="100" step="5" value="${costPct}" title="Adjust Cost vs Review priority" />
@@ -302,6 +319,9 @@ export function renderFilterBar(container, state, handlers) {
     });
   });
 
+  container.querySelector("#btn-refresh-live-prices").addEventListener("click", () => {
+    if (handlers.onRefreshLivePrices) handlers.onRefreshLivePrices();
+  });
   container.querySelector("#btn-toggle-live-only").addEventListener("click", () => {
     handlers.onFiltersChange({ ...filters, include_demo: !filters.include_demo });
   });
@@ -419,6 +439,9 @@ export function renderFilterBar(container, state, handlers) {
   });
   container.querySelector("#chip-live-only").addEventListener("click", () => {
     handlers.onFiltersChange({ ...filters, include_demo: !filters.include_demo });
+  });
+  container.querySelector("#chip-browser-engine").addEventListener("click", () => {
+    handlers.onFiltersChange({ ...filters, use_browser_engine: !(filters.use_browser_engine !== false) });
   });
   container.querySelector("#weight-cost-slider").addEventListener("input", (e) => {
     const cw = Number(e.target.value) / 100;

@@ -152,7 +152,7 @@ DEFAULT_SITES = [
     {
         "id": "zepto",
         "name": "Zepto",
-        "domain": "zeptonow.com",
+        "domain": "zepto.com",
         "color": "#6b21a8",
         "category": "Quick Commerce",
         "supported_categories": [

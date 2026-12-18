@@ -1,4 +1,4 @@
-import { escapeHtml, renderSiteMonogram } from "../utils.js";
+import { escapeHtml, renderSearchLoadingBanner, renderSiteMonogram } from "../utils.js";
 import { formatLocationStatus } from "./productQueue.js";
 
 const POPULAR_IDS = [
@@ -172,9 +172,21 @@ export function renderSitesPage(container, state, handlers) {
         <button id="btn-run-compare-page2" class="btn btn-primary btn-lg" type="button" ${
           !products.length || isComparing ? "disabled" : ""
         }>
-          ${isComparing ? "Finding Best Deals..." : "Show Best Prices →"}
+          ${
+            isComparing
+              ? `<span class="btn-spinner" aria-hidden="true"></span>Finding Best Deals...`
+              : "Show Best Prices →"
+          }
         </button>
       </div>
+      ${
+        isComparing
+          ? renderSearchLoadingBanner(
+              "Comparing prices across selected stores...",
+              "Loading live store pages, ratings & delivery estimates for your PIN code"
+            )
+          : ""
+      }
     </div>
   `;
 

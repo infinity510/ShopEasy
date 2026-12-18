@@ -1,4 +1,4 @@
-import { apiFetch, escapeHtml, renderSiteMonogram } from "../utils.js";
+import { apiFetch, escapeHtml, renderSearchLoadingBanner, renderSiteMonogram } from "../utils.js";
 
 const PREVIEW_STORE_IDS = [
   "flipkart",
@@ -180,9 +180,23 @@ export function renderSearchPage(container, state, handlers) {
           <button id="btn-quick-compare" class="btn btn-primary btn-hero-cta" type="button" ${
             isComparing ? "disabled" : ""
           }>
-            ${isComparing ? "Finding Best Options..." : "Find Best Deals →"}
+            ${
+              isComparing
+                ? `<span class="btn-spinner" aria-hidden="true"></span>Finding Best Options...`
+                : "Find Best Deals →"
+            }
           </button>
         </div>
+        ${
+          isComparing
+            ? renderSearchLoadingBanner(
+                state.loadingStage === "compare"
+                  ? "Checking live websites & finding best deals..."
+                  : "AI is analyzing products & store availability...",
+                "Loading live website prices, checking stock & filtering for your PIN code"
+              )
+            : ""
+        }
       </div>
 
       <div class="trust-highlights" aria-hidden="true">

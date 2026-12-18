@@ -1,4 +1,4 @@
-import { escapeHtml, formatEta, formatMoney, renderSiteMonogram } from "../utils.js";
+import { escapeHtml, formatEta, formatMoney, renderPriceSourceBadge, renderSiteMonogram } from "../utils.js";
 
 function _podiumCard(slotLabel, cardClass, pillClass, scored, currency, sites, qty) {
   if (!scored) return "";
@@ -12,13 +12,7 @@ function _podiumCard(slotLabel, cardClass, pillClass, scored, currency, sites, q
         <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
           <span class="pill ${pillClass}">${escapeHtml(slotLabel)}</span>
           <div style="display:flex;align-items:center;gap:5px;">
-            ${
-              o.source_mode === "live_api"
-                ? `<span class="pill pill-success">${o.price_source_label === "Store Index Quote" ? "Index" : "Live"}</span>`
-                : o.source_mode === "demo"
-                ? `<span class="pill pill-warning" title="Reference estimate — open store to check live PIN price">~Est.</span>`
-                : ""
-            }
+            ${renderPriceSourceBadge(o)}
             <span class="pill pill-neutral mono" title="Combined score across price, customer reviews &amp; delivery speed">Score ${scored.total_score.toFixed(0)}/100</span>
           </div>
         </div>

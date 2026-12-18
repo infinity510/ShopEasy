@@ -1,7 +1,7 @@
 import { escapeHtml, formatEta, formatMoney, renderSiteMonogram } from "../utils.js";
 
 export function renderDealDetailsPage(container, state, handlers) {
-  const { comparison, activeProductIdx, selectedOfferId, currency, weights, pinnedOfferIds, sites } = state;
+  const { comparison, activeProductIdx, selectedOfferId, currency, weights, pinnedOfferIds, sites, verifyingOfferId } = state;
   if (!comparison || !comparison.products || !comparison.products.length) {
     handlers.onBackToResults();
     return;
@@ -29,9 +29,16 @@ export function renderDealDetailsPage(container, state, handlers) {
     weights.waive_small_order_fee && o.shipping_fee <= 49 ? 0 : o.shipping_fee;
   const estPrefix = o.source_mode === "demo" ? "~" : "";
   const finalDisplayTotal = qty > 1 ? scored.effective_total_cost : scored.effective_unit_cost;
+  const isVerifying = verifyingOfferId === o.id;
   const priceSourceMeta =
     o.source_mode === "live_api"
-      ? o.price_source_label === "Store Index Quote"
+      ? o.price_source_label === "Live Store Page"
+        ? {
+            pill: "pill-success",
+            label: "Live Website DOM",
+            hint: `Dynamically loaded from ${o.site_name}'s public webpage via ShopEasy's inner Chromium engine.`,
+          }
+        : o.price_source_label === "Store Index Quote"
         ? {
             pill: "pill-success",
             label: "Store Index Quote",
@@ -40,14 +47,14 @@ export function renderDealDetailsPage(container, state, handlers) {
         : {
             pill: "pill-success",
             label: o.price_source_label || "Live Store Quote",
-            hint: `Price reported by ${o.site_name} via Google Shopping merchant feed — hyper-local dark-store prices & flash drops change dynamically on ${o.site_name}. Tap Search/Open above to verify checkout price.`,
+            hint: `Price reported by ${o.site_name} via Google Shopping merchant feed — hyper-local dark-store prices & flash drops change dynamically on ${o.site_name}. Tap Verify Live Price or Open Product above to check checkout price.`,
           }
       : o.source_mode === "manual" || o.source_mode === "url_metadata"
       ? { pill: "pill-info", label: o.price_source_label || "Verified User Link", hint: "Quote extracted from your saved link or entry." }
       : {
           pill: "pill-neutral",
           label: o.price_source_label || "Catalog Estimate",
-          hint: `Reference catalog price — ${o.site_name} did not expose a live price via search index. Tap the store button above to check the live PIN price.`,
+          hint: `Reference catalog price — ${o.site_name} did not expose a live price via search index. Click Verify Live Price or the store button above to check live pricing.`,
         };
 
   const altSellers = (productComp.offers || [])
@@ -62,6 +69,15 @@ export function renderDealDetailsPage(container, state, handlers) {
           <span class="pill pill-success">📍 ${escapeHtml(comparison.resolved_location_label || "All India")}</span>
         </div>
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <button
+            id="btn-verify-live-offer"
+            class="btn btn-secondary btn-sm"
+            type="button"
+            ${isVerifying ? "disabled" : ""}
+            title="Load live store webpage via ShopEasy's inner Chromium engine to verify price & stock"
+          >
+            ${isVerifying ? "Loading Live Site..." : "↻ Verify Live Price"}
+          </button>
           <button id="btn-detail-pin" class="btn btn-sm ${isPinned ? "btn-primary" : "btn-secondary"}" type="button">
             ${isPinned ? "✓ Pinned to Compare" : "+ Pin to Compare"}
           </button>
@@ -148,16 +164,31 @@ export function renderDealDetailsPage(container, state, handlers) {
             </div>
             <div class="discount-row">
               <span>Delivery / Shipping Fee</span>
-              <span class="mono" style="color:${effectiveShipping > 0 ? "inherit" : "var(--success)"};font-weight:600;">
+              <span class="mono" style="color:${
+                effectiveShipping > 0
+                  ? "inherit"
+                  : o.shipping_fee_verified === false
+                  ? "var(--text-subtle)"
+                  : "var(--success)"
+              };font-weight:600;">
                 ${
                   o.shipping_fee > 0
                     ? effectiveShipping === 0
                       ? `FREE (${formatMoney(o.shipping_fee, currency)} small-order fee waived)`
-                      : `+${formatMoney(effectiveShipping, currency)}`
+                      : `+${formatMoney(effectiveShipping, currency)}${
+                          o.shipping_fee_verified === false ? " (Est.)" : ""
+                        }`
+                    : o.shipping_fee_verified === false
+                    ? "Check at Checkout"
                     : "FREE"
                 }
               </span>
             </div>
+            ${
+              o.shipping_fee_note
+                ? `<div class="small muted" style="margin:-2px 0 8px;">${escapeHtml(o.shipping_fee_note)}</div>`
+                : ""
+            }
             ${
               o.shipping_fee > 0 && o.shipping_fee <= 49
                 ? `
@@ -415,6 +446,10 @@ export function renderDealDetailsPage(container, state, handlers) {
 
   container.querySelector("#btn-back-to-results").addEventListener("click", handlers.onBackToResults);
   container.querySelector("#btn-detail-pin").addEventListener("click", () => handlers.onTogglePin(o.id));
+  const verifyBtn = container.querySelector("#btn-verify-live-offer");
+  if (verifyBtn && handlers.onVerifyLiveOffer) {
+    verifyBtn.addEventListener("click", () => handlers.onVerifyLiveOffer(o.id));
+  }
 
   const bankChk = container.querySelector("#chk-detail-bank-discount");
   if (bankChk) {

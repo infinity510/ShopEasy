@@ -11,7 +11,13 @@ import httpx
 
 from app.connectors.base import MarketplaceProvider, ProviderResult
 from app.connectors.demo_catalog import build_store_search_url
-from app.connectors.serpapi_shopping import build_live_offer, match_site, parse_price
+from app.connectors.serpapi_shopping import (
+    _SITE_EXTRA_DOMAINS,
+    build_live_offer,
+    looks_out_of_stock,
+    match_site,
+    parse_price,
+)
 from app.engine.location import evaluate_site_category_compatibility
 from app.engine.matcher import match_score, normalize_text
 from app.models import DealerOffer, MarketplaceInfo, ProductQuery
@@ -36,12 +42,15 @@ _WEB_FALLBACK_PRIORITY = (
     "firstcry",
 )
 _SITE_SEARCH_SCOPE = {
-    "blinkit": "blinkit.com/prn",
-    "zepto": "zeptonow.com/pn",
-    "bigbasket": "bigbasket.com/pd",
-    "swiggy_instamart": "swiggy.com/instamart",
-    "dmart_ready": "dmart.in/product",
-    "jiomart": "jiomart.com/p",
+    "blinkit": "site:blinkit.com/prn",
+    "zepto": "(site:zepto.com/pn OR site:zeptonow.com/pn)",
+    "bigbasket": "site:bigbasket.com/pd",
+    "swiggy_instamart": "site:swiggy.com/instamart",
+    "dmart_ready": "site:dmart.in/product",
+    "jiomart": "site:jiomart.com/p",
+    "vijay_sales": "site:vijaysales.com/p",
+    "purplle": "site:purplle.com/product",
+    "snapdeal": "site:snapdeal.com/product",
 }
 _BLOCKED_WEB_PATH_TOKENS = (
     "/dc/",
@@ -67,7 +76,7 @@ _PRODUCT_URL_MARKERS = (
     "/buy",
     "/p-",
 )
-_MAX_WEB_FALLBACK_STORES = 4
+_MAX_WEB_FALLBACK_STORES = 6
 
 
 def _collect_serper_offers(
@@ -95,6 +104,8 @@ def _collect_serper_offers(
             continue
 
         title = str(item.get("title") or query.name).strip()
+        if looks_out_of_stock(title, item.get("delivery"), item.get("snippet"), item.get("tag")):
+            continue
         if match_score(query.name, title) < 0.35:
             continue
         if category_group.startswith("groceries") and classify_product_category(title)["category_group"].startswith("electronics"):
@@ -313,12 +324,14 @@ def _collect_serper_web_offer(
     best_direct_url = ""
     best_candidate: Optional[tuple[float, DealerOffer]] = None
 
+    target_domains = [target_site.domain.lower(), *_SITE_EXTRA_DOMAINS.get(target_site.id, ())]
+
     for item in organic_results:
         raw_link = str(item.get("link") or "").strip()
         raw_low = raw_link.lower()
         if any(bad in raw_low for bad in _BLOCKED_WEB_PATH_TOKENS):
             continue
-        is_store_url = target_site.domain.lower() in raw_low
+        is_store_url = any(d in raw_low for d in target_domains)
         is_product_url = is_store_url and any(m in raw_low for m in _PRODUCT_URL_MARKERS)
         clean_link = _clean_product_link(raw_link) if is_product_url else ""
         if clean_link and not best_direct_url:
@@ -348,6 +361,8 @@ def _collect_serper_web_offer(
             continue
 
         combined_text = f"{item.get('title', '')} {item.get('snippet', '')}"
+        if looks_out_of_stock(combined_text):
+            continue
         if "combo" in combined_text.lower() and "combo" not in query.name.lower():
             continue
         price, mrp, detected_weight = _extract_web_price_and_mrp(
@@ -397,14 +412,13 @@ def _collect_serper_web_offer(
             mrp=mrp or price,
             rating=float(item.get("rating") or 0.0),
             reviews=int(item.get("ratingCount") or 0),
-            delivery_text="Verify live dark-store stock & fee at checkout",
+            delivery_text="",
             notes="Indexed from Google Store Search (live crawl; verify exact PIN price at checkout)",
         )
         offer = offer.model_copy(
             update={
                 "product_url": final_url,
                 "is_direct_product_url": is_direct,
-                "shipping_fee": 0.0,
                 "price_source_label": "Store Index Quote",
                 "fulfillment_badge": "Indexed Store",
                 "delivery_days": 0 if target_site.id in ("blinkit", "zepto", "swiggy_instamart", "bigbasket") else 2,
@@ -451,13 +465,14 @@ class SerperShoppingProvider(MarketplaceProvider):
         raise last_exc
 
     async def _fetch_web_store_results(
-        self, client: httpx.AsyncClient, site_domain: str, search_q: str
+        self, client: httpx.AsyncClient, site_scope: str, search_q: str
     ) -> list[dict[str, Any]]:
+        scoped_prefix = site_scope if site_scope.startswith(("site:", "(site:")) else f"site:{site_scope}"
         try:
             resp = await client.post(
                 _SERPER_SEARCH_URL,
                 headers={"X-API-KEY": self.api_key, "Content-Type": "application/json"},
-                json={"q": f"site:{site_domain} {search_q}", "gl": "in", "hl": "en"},
+                json={"q": f"{scoped_prefix} {search_q}", "gl": "in", "hl": "en"},
             )
             resp.raise_for_status()
             return list(resp.json().get("organic", []))
@@ -508,12 +523,13 @@ class SerperShoppingProvider(MarketplaceProvider):
                         suggested_sites.append(sid)
                 results = results or broad_results
 
-            # Enrich key selected stores missing from Google Shopping (e.g. Blinkit, BigBasket, DMart)
-            # via Google Web Store Index search (`site:domain <product>`).
+            # Enrich key selected stores missing from Google Shopping OR lacking a direct product URL
+            # (e.g. Blinkit /prn/, Zepto /pn/, BigBasket /pd/, DMart /product/) via Google Store Index.
             matched_offer_sites = {o.site_id for o in offers}
+            direct_offer_sites = {o.site_id for o in offers if o.is_direct_product_url}
             missing_priority: list[MarketplaceInfo] = []
             for sid in _WEB_FALLBACK_PRIORITY:
-                if sid not in selected_set or sid in matched_offer_sites:
+                if sid not in selected_set or sid in direct_offer_sites:
                     continue
                 site_obj = site_map.get(sid)
                 if not site_obj or not site_obj.domain:
@@ -547,8 +563,25 @@ class SerperShoppingProvider(MarketplaceProvider):
                     web_offer = _collect_serper_web_offer(
                         org_rows, query, s_obj, category_group=category_group
                     )
-                    if web_offer is not None:
+                    if web_offer is None:
+                        continue
+                    if s_obj.id not in matched_offer_sites:
                         offers.append(web_offer)
+                    elif web_offer.is_direct_product_url:
+                        # Upgrade opaque Google Shopping redirect link on matching offer to the direct product page
+                        for idx, existing in enumerate(offers):
+                            if (
+                                existing.site_id == s_obj.id
+                                and not existing.is_direct_product_url
+                                and match_score(existing.product_title, web_offer.product_title) >= 0.35
+                            ):
+                                offers[idx] = existing.model_copy(
+                                    update={
+                                        "product_url": web_offer.product_url,
+                                        "is_direct_product_url": True,
+                                    }
+                                )
+                                break
         except httpx.HTTPError as exc:
             err_detail = str(exc).strip() or type(exc).__name__
             return ProviderResult(

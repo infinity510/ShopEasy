@@ -20,6 +20,11 @@ from app.agent_search import (
     resolve_query_typo_with_llm_agent,
     verify_and_disambiguate_query_with_ai,
 )
+from app.connectors.browser_engine import (
+    ChromiumEngine,
+    get_browser_engine,
+    is_waf_gated_domain,
+)
 from app.connectors.demo_catalog import (
     DemoCatalogProvider,
     _compact_quick_commerce_query,
@@ -48,6 +53,7 @@ from app.models import (
     IntentChoice,
     ProductComparison,
     ScoringWeights,
+    VerifyLiveOfferRequest,
 )
 
 
@@ -59,10 +65,12 @@ class ComparisonService:
         db: Database,
         llm_http_client: Optional[httpx.AsyncClient] = None,
         shopping_http_client: Optional[httpx.AsyncClient] = None,
+        browser_engine: Optional[ChromiumEngine] = None,
     ) -> None:
         self.db = db
         self.llm_http_client = llm_http_client
         self.shopping_http_client = shopping_http_client
+        self.browser_engine = browser_engine
         self.demo_provider = DemoCatalogProvider()
 
     async def compare(self, req: CompareRequest, user_id: str = "guest") -> ComparisonResponse:
@@ -109,6 +117,24 @@ class ComparisonService:
                     is_custom=site_obj.is_custom,
                 )
                 return cat_ok
+            browser_eng = self.browser_engine or get_browser_engine()
+            use_dynamic_browser = bool(
+                req.filters.include_live_api and req.filters.use_browser_engine and browser_eng.available
+            )
+            dynamic_store_ids = ("amazon_in", "flipkart", "dmart_ready", "purplle", "snapdeal")
+            eligible_dynamic_sites = [
+                site_map[sid]
+                for sid in dynamic_store_ids
+                if sid in valid_sites and sid in site_map and _is_suggested_site_ok(sid)
+            ]
+            q_core_init, _ = split_core_and_unit_tokens(effective_query.name)
+            defer_dynamic_until_intent = bool(
+                len(q_core_init) == 1
+                and not effective_query.resolved_intent
+                and not effective_query.category_group
+                and query_group == "general"
+            )
+
             tasks = []
             if req.filters.include_manual:
                 tasks.append(manual_provider.search(effective_query, valid_sites, site_map))
@@ -119,7 +145,22 @@ class ComparisonService:
             if req.filters.include_demo:
                 tasks.append(self.demo_provider.search(effective_query, valid_sites, site_map))
 
-            results = await asyncio.gather(*tasks) if tasks else []
+            browser_init_coros = []
+            if use_dynamic_browser and eligible_dynamic_sites and not defer_dynamic_until_intent:
+                browser_init_coros = [
+                    browser_eng.search_store(
+                        effective_query.model_copy(update={"category_group": query_group}),
+                        s_obj,
+                    )
+                    for s_obj in eligible_dynamic_sites
+                ]
+
+            gather_all = await asyncio.gather(
+                asyncio.gather(*tasks) if tasks else asyncio.sleep(0, result=[]),
+                asyncio.gather(*browser_init_coros) if browser_init_coros else asyncio.sleep(0, result=[]),
+            )
+            results = gather_all[0]
+            browser_search_outputs = gather_all[1]
 
             seen_ids: set[str] = set()
             merged_offers: list[DealerOffer] = []
@@ -127,6 +168,18 @@ class ComparisonService:
             matched_title = effective_query.name
             demo_warnings: list[str] = []
             other_warnings: list[str] = []
+            dynamic_sites_fetched: set[str] = set()
+
+            for b_offers, b_warns in browser_search_outputs:
+                if b_offers:
+                    sources_used.add("live_api")
+                    sources_used.add("browser_engine")
+                    for bo in b_offers:
+                        dynamic_sites_fetched.add(bo.site_id)
+                        if bo.id not in seen_ids:
+                            seen_ids.add(bo.id)
+                            merged_offers.append(bo)
+                other_warnings.extend(b_warns)
 
             for res in results:
                 if res.offers:
@@ -293,6 +346,75 @@ class ComparisonService:
                         suggested_sites.append(sid)
 
             if (
+                use_dynamic_browser
+                and eligible_dynamic_sites
+                and not dynamic_sites_fetched
+                and defer_dynamic_until_intent
+            ):
+                resolved_q = effective_query.model_copy(
+                    update={"category_group": query_group, "resolved_intent": intent_q or effective_query.name}
+                )
+                deferred_outs = await asyncio.gather(
+                    *(browser_eng.search_store(resolved_q, s_obj) for s_obj in eligible_dynamic_sites)
+                )
+                for b_offers, b_warns in deferred_outs:
+                    if b_offers:
+                        sources_used.add("live_api")
+                        sources_used.add("browser_engine")
+                        for bo in b_offers:
+                            dynamic_sites_fetched.add(bo.site_id)
+                            if bo.id not in seen_ids:
+                                seen_ids.add(bo.id)
+                                merged_offers.append(bo)
+                    other_warnings.extend(b_warns)
+
+            # Verify direct product URLs from Google Shopping/Index on live store pages (e.g. Blinkit /prn/)
+            if use_dynamic_browser:
+                to_verify = [
+                    o
+                    for o in merged_offers
+                    if o.source_mode == "live_api"
+                    and o.is_direct_product_url
+                    and o.price_source_label != "Live Store Page"
+                    and o.site_id not in dynamic_sites_fetched
+                    and not is_waf_gated_domain(o.product_url)
+                ][:8]
+                if to_verify:
+                    verified_pairs = await asyncio.gather(
+                        *(browser_eng.verify_offer(o, site_map.get(o.site_id)) for o in to_verify)
+                    )
+                    verified_by_id: dict[str, DealerOffer] = {}
+                    for orig_o, (new_o, meta) in zip(to_verify, verified_pairs):
+                        if meta.get("status") == "ok":
+                            sources_used.add("browser_engine")
+                            verified_by_id[orig_o.id] = new_o
+                    if verified_by_id:
+                        merged_offers = [verified_by_id.get(o.id, o) for o in merged_offers]
+
+            # Freshness hierarchy per store:
+            # Live Store Page (dynamic DOM) > Google Shopping / Store Index > Static Catalog Estimates
+            dom_live_sites = {
+                o.site_id
+                for o in merged_offers
+                if o.price_source_label == "Live Store Page" and o.in_stock
+            }
+            if dom_live_sites:
+                merged_offers = [
+                    o
+                    for o in merged_offers
+                    if o.source_mode == "manual"
+                    or o.site_id not in dom_live_sites
+                    or o.price_source_label == "Live Store Page"
+                ]
+            live_all_sites = {o.site_id for o in merged_offers if o.source_mode == "live_api"}
+            if live_all_sites:
+                merged_offers = [
+                    o
+                    for o in merged_offers
+                    if o.source_mode != "demo" or o.site_id not in live_all_sites
+                ]
+
+            if (
                 req.filters.include_demo
                 and not merged_offers
                 and best_conf < 0.60
@@ -367,6 +489,13 @@ class ComparisonService:
                     effective_warnings.append(dw)
                 elif not merged_offers and not (has_direct_fallback and _is_redundant_no_match_warning(dw)):
                     effective_warnings.append(dw)
+
+            if req.filters.in_stock_only:
+                merged_offers = [
+                    o
+                    for o in merged_offers
+                    if o.in_stock and (o.stock_count is None or o.stock_count > 0)
+                ]
 
             comp = score_product_offers(
                 query=effective_query,
@@ -467,6 +596,112 @@ class ComparisonService:
         )
         self.db.save_comparison(comparison_id, saved["summary"], updated.model_dump_json(), user_id=user_id)
         return updated
+
+    async def verify_live_offer(
+        self,
+        req: VerifyLiveOfferRequest,
+        user_id: str = "guest",
+    ) -> dict[str, Any]:
+        """Dynamically verify one offer against its live website via inner Chromium engine."""
+        saved = self.db.get_comparison(req.comparison_id, user_id=user_id)
+        if not saved:
+            return {"status": "not_found", "message": "Comparison ID not found."}
+
+        prev = ComparisonResponse.model_validate(saved["payload"])
+        if req.product_index >= len(prev.products):
+            return {"status": "not_found", "message": "Product index out of range."}
+
+        prod = prev.products[req.product_index]
+        site_map = self.db.get_site_map(user_id=user_id)
+        target_scored = next((s for s in prod.offers if s.offer.id == req.offer_id), None)
+        if target_scored is None:
+            return {"status": "not_found", "message": "Offer ID not found in comparison."}
+
+        engine = self.browser_engine or get_browser_engine()
+        if not engine.available:
+            return {
+                "status": "unavailable",
+                "message": "Chromium/Chrome engine is not available on this host.",
+            }
+
+        target_offer = target_scored.offer
+        matched_site = site_map.get(target_offer.site_id)
+
+        if target_offer.is_direct_product_url and target_offer.product_url:
+            updated_offer, meta = await engine.verify_offer(
+                target_offer, matched_site, force_refresh=req.force_refresh
+            )
+            if meta.get("status") != "ok":
+                return meta
+            replacement_offers = [
+                updated_offer if s.offer.id == req.offer_id else s.offer for s in prod.offers
+            ]
+        elif target_offer.site_id in ("amazon_in", "flipkart", "dmart_ready", "purplle", "snapdeal") and matched_site:
+            found_offers, warns = await engine.search_store(
+                prod.query, matched_site, force_refresh=req.force_refresh
+            )
+            if not found_offers:
+                return {
+                    "status": "no_match" if not warns else "blocked",
+                    "message": warns[0]
+                    if warns
+                    else f"No matching live listing returned from {matched_site.name}.",
+                }
+            # Replace the estimate/non-direct row with the top live DOM match
+            updated_offer = found_offers[0]
+            replacement_offers = [
+                updated_offer if s.offer.id == req.offer_id else s.offer for s in prod.offers
+            ]
+            meta = {
+                "status": "ok",
+                "message": f"Updated live {matched_site.name} price: ₹{updated_offer.listed_price:g}",
+            }
+        else:
+            return {
+                "status": "skipped",
+                "message": f"{target_offer.site_name} does not expose a direct verified page URL for live refresh. Click Open on {target_offer.site_name} to check.",
+            }
+
+        resolved_loc = resolve_location(prev.location)
+        new_comp = score_product_offers(
+            query=prod.query,
+            matched_catalog_name=prod.matched_catalog_name,
+            offers=replacement_offers,
+            selected_sites=prev.selected_sites,
+            site_map=site_map,
+            weights=prev.weights,
+            filters=prev.filters,
+            warnings=prod.warnings,
+            location=prev.location,
+            suggested_sites=[
+                sid for sid in prod.suggested_sites if evaluate_site_serviceability(sid, resolved_loc)[0]
+            ],
+        )
+        new_comp.direct_store_links = prod.direct_store_links
+        new_comp.intent_choices = prod.intent_choices
+        new_comp.ai_decision = _fallback_ai_decision(new_comp, resolved_loc.label)
+
+        new_products = [
+            new_comp if idx == req.product_index else p for idx, p in enumerate(prev.products)
+        ]
+        strategies = optimize_basket(new_products, prev.selected_sites, site_map)
+        sources = sorted(set(prev.data_sources_used) | {"live_api", "browser_engine"})
+        updated_resp = prev.model_copy(
+            update={
+                "products": new_products,
+                "basket_strategies": strategies,
+                "data_sources_used": sources,
+            }
+        )
+        self.db.save_comparison(
+            prev.comparison_id, saved["summary"], updated_resp.model_dump_json(), user_id=user_id
+        )
+        return {
+            "status": "ok",
+            "message": meta.get("message", "Live website price refreshed."),
+            "updated_offer_id": updated_offer.id,
+            "comparison": updated_resp.model_dump(),
+        }
 
 
 def comparison_to_csv(response: ComparisonResponse) -> str:

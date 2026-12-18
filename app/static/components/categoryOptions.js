@@ -1,4 +1,4 @@
-import { escapeHtml } from "../utils.js";
+import { escapeHtml, renderSearchLoadingBanner } from "../utils.js";
 import { formatLocationStatus } from "./productQueue.js";
 
 export function renderCategoryOptionsPage(container, state, handlers) {
@@ -38,7 +38,6 @@ export function renderCategoryOptionsPage(container, state, handlers) {
           ${safeIdx > 0 ? "← Previous Product" : "← Edit Search"}
         </button>
         <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
-          <span class="pill pill-info">✨ AI Search Setup</span>
           <span class="pill pill-neutral">📍 ${escapeHtml(locText)} · ${selectedSites.length} apps</span>
         </div>
       </div>
@@ -153,11 +152,19 @@ export function renderCategoryOptionsPage(container, state, handlers) {
             hasMoreSteps
               ? `Next: ${escapeHtml(optionSteps[safeIdx + 1].category_label)} →`
               : isComparing
-              ? "AI Finding Best Choice..."
+              ? `<span class="btn-spinner" aria-hidden="true"></span>AI Finding Best Choice...`
               : "Let AI Compare & Pick Best →"
           }
         </button>
       </div>
+      ${
+        isComparing
+          ? renderSearchLoadingBanner(
+              "AI is loading stores & finding best deals...",
+              "Checking live product pages, in-stock status & delivery speed for your options"
+            )
+          : ""
+      }
     </div>
   `;
 

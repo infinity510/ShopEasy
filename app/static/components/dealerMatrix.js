@@ -1,4 +1,4 @@
-import { escapeHtml, formatEta, formatMoney, renderSiteMonogram } from "../utils.js";
+import { escapeHtml, formatEta, formatMoney, renderPriceSourceBadge, renderSiteMonogram } from "../utils.js";
 
 export function renderDealerMatrix(container, productComp, state, handlers) {
   const {
@@ -101,13 +101,7 @@ export function renderDealerMatrix(container, productComp, state, handlers) {
                           ? `<span class="pill pill-warning">${escapeHtml(item.stock_alert)}</span>`
                           : ""
                       }
-                      ${
-                        o.source_mode === "live_api"
-                          ? `<span class="pill pill-success">${o.price_source_label === "Store Index Quote" ? "Index" : "Live"}</span>`
-                          : o.source_mode === "manual" || o.source_mode === "url_metadata"
-                          ? `<span class="pill pill-info">Verified</span>`
-                          : `<span class="pill pill-warning" title="Reference estimate — open store to check live PIN price">~Est.</span>`
-                      }
+                      ${renderPriceSourceBadge(o, "Verified")}
                       ${
                         item.preference_matches && item.preference_matches.length
                           ? `<span class="pill pill-info">${escapeHtml(item.preference_matches[0])}</span>`

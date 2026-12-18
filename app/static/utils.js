@@ -111,3 +111,44 @@ export function showToast(message, variant = "info") {
     el.remove();
   }, 3600);
 }
+
+export function renderSearchLoadingBanner(
+  title = "AI is searching stores...",
+  subtitle = "Loading live websites, checking stock availability & comparing best prices"
+) {
+  return `
+    <div class="ai-loading-banner" role="status" aria-live="polite">
+      <div class="ai-loop-orb" aria-hidden="true">
+        <span class="ai-loop-ring"></span>
+        <span class="ai-loop-ring inner"></span>
+        <span class="ai-loop-core"></span>
+      </div>
+      <div style="min-width:0;flex:1;">
+        <div style="font-weight:700;font-size:13.5px;color:var(--text);">
+          ${escapeHtml(title)}
+          <span class="ai-loop-dots" aria-hidden="true"><span></span><span></span><span></span></span>
+        </div>
+        <div class="small muted" style="margin-top:2px;">${escapeHtml(subtitle)}</div>
+      </div>
+    </div>
+  `;
+}
+
+export function renderPriceSourceBadge(offer, verifiedFallbackLabel = "") {
+  if (!offer) return "";
+  if (offer.source_mode === "live_api") {
+    if (offer.price_source_label === "Live Store Page") {
+      return `<span class="pill pill-success" title="Loaded dynamically from live website DOM via ShopEasy inner browser engine">Live Page</span>`;
+    }
+    if (offer.price_source_label === "Store Index Quote") {
+      return `<span class="pill pill-success" title="Indexed from public store product listing">Index</span>`;
+    }
+    return `<span class="pill pill-success" title="Fetched via live Google Shopping India feed">Live</span>`;
+  }
+  if (offer.source_mode === "manual" || offer.source_mode === "url_metadata") {
+    return verifiedFallbackLabel
+      ? `<span class="pill pill-info">${escapeHtml(verifiedFallbackLabel)}</span>`
+      : "";
+  }
+  return `<span class="pill pill-warning" title="Reference estimate — open store to check live PIN price">~Est.</span>`;
+}

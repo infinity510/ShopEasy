@@ -177,6 +177,23 @@ async def parse_product_url(url: str, site_map: dict[str, MarketplaceInfo]) -> d
     in_stock = "outofstock" not in availability
 
     if not title and price is None:
+        from app.connectors.browser_engine import extract_live_product_page, get_browser_engine
+
+        engine = get_browser_engine()
+        if engine.available:
+            dom_res = await engine.fetch_dom(url.strip(), wait_mode="product")
+            if dom_res.status == "blocked":
+                return {
+                    "status": "blocked",
+                    "site_id": matched_site.id if matched_site else "",
+                    "site_name": matched_site.name if matched_site else parsed.netloc,
+                    "message": dom_res.error
+                    or f"{matched_site.name if matched_site else parsed.netloc} returned an anti-bot verification gate. Please enter the price manually below.",
+                }
+            if dom_res.status == "ok" and dom_res.html:
+                extracted = extract_live_product_page(dom_res.html, url.strip(), matched_site)
+                if extracted.get("status") == "ok":
+                    return extracted
         return {
             "status": "partial",
             "site_id": matched_site.id if matched_site else "",

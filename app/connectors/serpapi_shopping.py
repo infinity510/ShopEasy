@@ -85,7 +85,24 @@ _SITE_EXTRA_DOMAINS = {
     "nykaa": ("nykaafashion.com", "nykaaman.com"),
     "blinkit": ("grofers.com",),
     "bigbasket": ("bbdaily.com",),
+    "zepto": ("zeptonow.com", "zepto.com"),
 }
+
+
+_OUT_OF_STOCK_PHRASES = (
+    "out of stock",
+    "currently out of stock",
+    "temporarily out of stock",
+    "currently unavailable",
+    "sold out",
+    "notify me when in stock",
+    "not in stock",
+)
+
+
+def looks_out_of_stock(*texts: Any) -> bool:
+    combined = " ".join(str(t or "") for t in texts).lower()
+    return any(marker in combined for marker in _OUT_OF_STOCK_PHRASES)
 
 
 def match_site(source_text: str, link: str, site_map: dict[str, MarketplaceInfo]) -> MarketplaceInfo | None:
@@ -120,6 +137,65 @@ def match_site(source_text: str, link: str, site_map: dict[str, MarketplaceInfo]
     return None
 
 
+def parse_delivery_fee(
+    delivery_text: str,
+    site_id: str,
+    listed_price: float | None = None,
+    shipping_rate_value: float | None = None,
+) -> tuple[float, bool, str]:
+    """Extract live delivery fee, confirmation flag, and human note without inventing fake Free labels."""
+    if shipping_rate_value is not None and shipping_rate_value >= 0:
+        fee = float(shipping_rate_value)
+        return fee, True, "Shipping fee confirmed from store schema"
+
+    text = (delivery_text or "").strip()
+    low = text.lower()
+
+    thresh_m = re.search(
+        r"free\s+(?:delivery|shipping)[^.\n]{0,55}?\b(?:on\s+(?:first\s+)?orders?\s+)?(?:over|above|minimum)\s*(?:₹|rs\.?)\s*(\d+(?:,\d+)*(?:\.\d+)?)|"
+        r"\borders?\s+below\s*(?:₹|rs\.?)\s*(\d+(?:,\d+)*(?:\.\d+)?)",
+        low,
+    )
+    if thresh_m:
+        raw_t = next((g for g in thresh_m.groups() if g), "")
+        thresh = parse_price(raw_t)
+        if thresh and listed_price is not None and listed_price < thresh:
+            tier_fee = (
+                49.0
+                if site_id == "dmart_ready"
+                else (25.0 if site_id in ("zepto", "blinkit", "swiggy_instamart", "bigbasket") else 40.0)
+            )
+            return tier_fee, True, f"Order under ₹{thresh:g} free-delivery minimum"
+        return 0.0, True, "Meets store free-delivery minimum"
+
+    fee_m = re.search(
+        r"(?:₹|rs\.?)\s*(\d+(?:,\d+)*(?:\.\d+)?)\s*(?:delivery|shipping|handling|packaging)|"
+        r"(?:delivery|shipping|handling)\s*(?:fee|charge|charges)?[:\s+]*(?:₹|rs\.?)\s*(\d+(?:,\d+)*(?:\.\d+)?)",
+        low,
+    )
+    if fee_m:
+        raw_fee = fee_m.group(1) or fee_m.group(2)
+        parsed_fee = parse_price(raw_fee)
+        if parsed_fee is not None and parsed_fee >= 0:
+            return parsed_fee, True, "Delivery fee extracted from store page"
+
+    if "free" in low:
+        return 0.0, True, "Free delivery stated on store listing"
+
+    if site_id == "dmart_ready":
+        return 49.0, False, "DMart standard ₹49 Home Delivery fee (Free on store pickup)"
+
+    if site_id in ("blinkit", "zepto", "swiggy_instamart", "bigbasket"):
+        if listed_price is not None and listed_price < 199:
+            return 25.0, False, "Est. small-order fee (< ₹199 cart); verify handling/delivery at checkout"
+        return 0.0, False, "Dark-store delivery/handling fee depends on your PIN & cart"
+
+    if not low:
+        return 0.0, False, "Delivery fee depends on checkout cart & PIN"
+
+    return 99.0, False, text
+
+
 def build_live_offer(
     query: ProductQuery,
     matched_site: MarketplaceInfo,
@@ -133,10 +209,13 @@ def build_live_offer(
     delivery_text: str,
     brand: str = "",
     notes: str = "Fetched via Live Google Shopping API",
+    shipping_rate_value: float | None = None,
 ) -> DealerOffer:
     """Build a normalized live DealerOffer shared across SerpAPI and Serper connectors."""
     deliv_low = delivery_text.lower()
-    shipping = 0.0 if ("free" in deliv_low or not deliv_low) else 99.0
+    shipping, ship_verified, ship_note = parse_delivery_fee(
+        delivery_text, matched_site.id, listed_price=price, shipping_rate_value=shipping_rate_value
+    )
     is_quick_deliv = matched_site.id in ("zepto", "blinkit", "swiggy_instamart", "bigbasket") or any(
         tok in deliv_low for tok in ("1h", "hr", "min", "today", "same day", "same-day")
     )
@@ -166,6 +245,8 @@ def build_live_offer(
         mrp=mrp if mrp >= price else price,
         listed_price=price,
         shipping_fee=shipping,
+        shipping_fee_verified=ship_verified,
+        shipping_fee_note=ship_note,
         bank_discount=0.0,
         currency="INR",
         product_rating=min(5.0, max(0.0, rating)),
@@ -240,6 +321,11 @@ class SerpApiShoppingProvider(MarketplaceProvider):
 
             price = parse_price(item.get("extracted_price") or item.get("price"))
             if price is None:
+                continue
+
+            if looks_out_of_stock(
+                item.get("title"), item.get("delivery"), item.get("snippet"), item.get("tag")
+            ):
                 continue
 
             old_price = parse_price(item.get("extracted_old_price") or item.get("old_price"))

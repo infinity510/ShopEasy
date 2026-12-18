@@ -80,7 +80,7 @@ _SITE_DOMAINS = {
     "milkbasket": "https://www.milkbasket.com/",
     "dmart_ready": "https://www.dmart.in/search?searchTerm=",
     "country_delight": "https://countrydelight.in/",
-    "zepto": "https://www.zeptonow.com/search?query=",
+    "zepto": "https://www.zepto.com/search?query=",
     "blinkit": "https://blinkit.com/s/?q=",
     "swiggy_instamart": "https://www.swiggy.com/instamart/search?query=",
     "bigbasket": "https://www.bigbasket.com/ps/?q=",
@@ -157,14 +157,55 @@ def _clean_store_search_query(title: str) -> str:
     return re.sub(r"\s+", " ", cleaned).strip()
 
 
+_SEARCH_UNIT_WORDS = {
+    "kg",
+    "kgs",
+    "g",
+    "gm",
+    "gms",
+    "gram",
+    "grams",
+    "ml",
+    "l",
+    "lt",
+    "ltr",
+    "litre",
+    "litres",
+    "pc",
+    "pcs",
+    "piece",
+    "pieces",
+    "unit",
+    "units",
+    "pk",
+    "packs",
+    "pouches",
+    "net",
+    "qty",
+    "quantity",
+    "x",
+}
+
+
 def _compact_quick_commerce_query(title: str) -> str:
     """Return a concise 2-4 word query for strict quick-commerce/dark-store search engines."""
-    # Drop parenthetical range/pack copy like '(Approx. 650 g - 850 g)' or '(1 kg)' first
+    # Drop parenthetical pack/variant copy and trailing storefront suffixes first
     base = re.sub(r"\([^)]*\)", " ", title)
+    base = re.sub(r"\s*[-|:]\s*(?:Zepto|Blinkit|BigBasket|Amazon\.in|Flipkart|DMart).*$", "", base, flags=re.IGNORECASE)
+    # Remove quantities like '1 kg', '500g', '2 x 1 kg' so bare 'kg' never leaks into quick-commerce searches
+    base = re.sub(
+        r"\b\d+(?:\.\d+)?\s*(?:kg|kgs|g|gm|gms|gram|grams|ml|l|lt|ltr|litre|litres|pcs|pc|piece|pieces|unit|units|pack|packs|pouch|pouches|tb|gb|mb|w|mah)\b",
+        " ",
+        base,
+        flags=re.IGNORECASE,
+    )
     base = _clean_store_search_query(base)
     words = [
-        w for w in base.split()
-        if w.lower() not in _SEARCH_FILLER_WORDS and not re.fullmatch(r"\d+(?:\.\d+)?", w)
+        w
+        for w in base.split()
+        if w.lower() not in _SEARCH_FILLER_WORDS
+        and w.lower() not in _SEARCH_UNIT_WORDS
+        and not re.fullmatch(r"\d+(?:\.\d+)?", w)
     ]
     if not words:
         return _clean_store_search_query(title)
@@ -576,7 +617,7 @@ _CATALOG: list[_CatalogProduct] = [
         mrp=135,
         offers=[
             _OfferSpec("bigbasket", "BBNow Staples", "platform_assured", "BBNow 20-Min", 108, 0, 0, "", 4.5, 6400, 4.7, 45200, 0, 3, 0, product_url="https://www.bigbasket.com/pd/255849/daawat-basmati-rice-rozana-gold-1-kg-pouch/"),
-            _OfferSpec("zepto", "Zepto Daily Mart", "platform_assured", "10-Min Delivery", 112, 15, 0, "", 4.5, 4200, 4.6, 11800, 0, 3, 0, product_url="https://www.zeptonow.com/pn/x/pvid/43e7fb9a-67eb-4447-998f-7853d8aac77c"),
+            _OfferSpec("zepto", "Zepto Daily Mart", "platform_assured", "10-Min Delivery", 112, 15, 0, "", 4.5, 4200, 4.6, 11800, 0, 3, 0, product_url="https://www.zepto.com/pn/daawat-rozana-super-basmati-rice-medium-grain/pvid/6b78d070-ba4c-459c-9d4d-fe058f71d5cf"),
             _OfferSpec("blinkit", "Blinkit Grocery Hub", "platform_assured", "15-Min Delivery", 115, 15, 0, "", 4.5, 5100, 4.6, 15200, 0, 3, 0, product_url="https://blinkit.com/prn/daawat-rozana-gold-basmati-rice-tibar-medium-grain/prid/10973"),
             _OfferSpec("milkbasket", "Milkbasket Daily Grocery", "platform_assured", "7 AM Delivery", 104, 0, 0, "", 4.5, 3100, 4.6, 22400, 1, 3, 0),
             _OfferSpec("dmart_ready", "DMart Ready Value", "brand_official", "DMart Verified", 98, 0, 0, "", 4.5, 4200, 4.5, 19400, 1, 3, 0),
@@ -704,7 +745,7 @@ _CATALOG: list[_CatalogProduct] = [
         mrp=65,
         offers=[
             _OfferSpec("bigbasket", "BBNow Staples", "platform_assured", "BBNow 20-Min", 52, 0, 0, "", 4.6, 24100, 4.7, 45200, 0, 3, 0, product_url="https://www.bigbasket.com/pd/40253563/madhur-sugar-pure-hygienic-fine-grain-natural-sulphur-free-1-kg/"),
-            _OfferSpec("zepto", "Zepto Daily Mart", "platform_assured", "10-Min Delivery", 54, 15, 0, "", 4.6, 14200, 4.6, 11800, 0, 3, 0, product_url="https://www.zeptonow.com/pn/madhur-pure-hygienic-sugar/p/731ec85c-536a-495b-bc89-055e0bed97eb"),
+            _OfferSpec("zepto", "Zepto Daily Mart", "platform_assured", "10-Min Delivery", 54, 15, 0, "", 4.6, 14200, 4.6, 11800, 0, 3, 0, product_url="https://www.zepto.com/pn/madhur-pure-hygienic-sugar/pvid/3fd95375-ca7f-4527-92fa-66758967c1b3"),
             _OfferSpec("blinkit", "Blinkit Grocery Hub", "platform_assured", "15-Min Delivery", 55, 15, 0, "", 4.6, 18900, 4.6, 15200, 0, 3, 0, product_url="https://blinkit.com/prn/madhur-sugar/prid/14162"),
             _OfferSpec("swiggy_instamart", "Instamart Kirana", "platform_assured", "20-Min Delivery", 56, 15, 0, "", 4.5, 9800, 4.5, 9600, 0, 3, 0),
             _OfferSpec("milkbasket", "Milkbasket Daily Grocery", "platform_assured", "7 AM Delivery", 51, 0, 0, "", 4.6, 6200, 4.6, 22400, 1, 3, 0),
@@ -1470,7 +1511,7 @@ class DemoCatalogProvider(MarketplaceProvider):
             if scored_items:
                 used_closest_fallback = True
 
-        # Narrow to explicitly named brand when the user specifies a brand token in their query
+        # Narrow to explicitly named brand + required non-brand noun when query includes both (e.g. 'Tata Sampann Besan')
         q_norm_tokens = set(normalize_text(query.name).split())
         if q_norm_tokens and scored_items:
             brand_matched = [
@@ -1481,7 +1522,19 @@ class DemoCatalogProvider(MarketplaceProvider):
                 and set(normalize_text(tup[2].brand).split()).issubset(q_norm_tokens)
             ]
             if brand_matched:
-                scored_items = brand_matched
+                matched_brand_words: set[str] = set()
+                for tup in brand_matched:
+                    matched_brand_words.update(normalize_text(tup[2].brand).split())
+                non_brand_words = q_norm_tokens - matched_brand_words
+                if non_brand_words:
+                    noun_matched = [
+                        tup
+                        for tup in brand_matched
+                        if non_brand_words & set(normalize_text(" ".join([tup[2].title, *tup[2].aliases])).split())
+                    ]
+                    scored_items = noun_matched or brand_matched
+                else:
+                    scored_items = brand_matched
 
         scored_items.sort(key=lambda tup: (-tup[0], -tup[1]))
 

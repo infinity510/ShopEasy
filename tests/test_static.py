@@ -155,6 +155,8 @@ async def test_index_and_all_static_modules_served(tmp_path: Path) -> None:
         assert "All Stores (" not in dm_text
         dd_text = await (await client.get("/static/components/dealDetails.js")).text()
         assert "All Discounts" in dd_text
+        assert "Check at Checkout" in dd_text
+        assert "shipping_fee_verified" in dd_text
         assert "chk-detail-bank-discount" in dd_text
         assert "stock_alert" in dd_text
         assert "Price Authenticity" in dd_text
@@ -165,19 +167,28 @@ async def test_index_and_all_static_modules_served(tmp_path: Path) -> None:
             assert removed_id not in app_js
         assert not (STATIC_DIR / "components" / "customOfferModal.js").exists()
         co_text = await (await client.get("/static/components/categoryOptions.js")).text()
+        assert "AI Search Setup" not in co_text
         assert "opt-choice-pill" in co_text
         assert "opt-intent-pill" in co_text
         assert "btn-switch-intent" in ws_text
         assert "btn-show-all-weights" in ws_text
         assert "btn-show-all-weights" in app_js
         assert "ShopEasy AI Choice" in ws_text
-        assert "~Est." in ws_text
-        assert "~Est." in dm_text
+        assert "~Est." in utils_text
+        assert "Live Page" in utils_text
+        assert "renderSearchLoadingBanner" in utils_text
+        assert "ai-loop-orb" in utils_text
+        assert "renderPriceSourceBadge" in ws_text
+        assert "renderPriceSourceBadge" in dm_text
         assert "Direct Store Search Links Ready" in ws_text
         assert "directLinks.length > 0" in dm_text
         assert "chk-detail-waive-fee" in dd_text
+        assert "btn-verify-live-offer" in dd_text
+        assert "/api/offers/verify-live" in app_js
         fb_text = await (await client.get("/static/components/filterBar.js")).text()
         assert "btn-toggle-live-only" in fb_text
+        assert "btn-refresh-live-prices" in fb_text
+        assert "chip-browser-engine" in fb_text
         assert "chip-waive-fee" in fb_text
     finally:
         await client.close()

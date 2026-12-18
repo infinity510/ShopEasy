@@ -1,20 +1,26 @@
-import { renderAuthHeader } from "./components/authModal.js?v=20261218i";
-import { renderBasketOptimizer } from "./components/basketOptimizer.js?v=20261218i";
-import { renderCategoryOptionsPage } from "./components/categoryOptions.js?v=20261218i";
-import { renderChatWidget } from "./components/chatWidget.js?v=20261218i";
-import { renderCompareTray, renderSideCompareModal } from "./components/compareDrawer.js?v=20261218i";
-import { renderDealDetailsPage } from "./components/dealDetails.js?v=20261218i";
-import { renderDealerMatrix } from "./components/dealerMatrix.js?v=20261218i";
-import { renderFilterBar } from "./components/filterBar.js?v=20261218i";
+import { renderAuthHeader } from "./components/authModal.js?v=20261218n";
+import { renderBasketOptimizer } from "./components/basketOptimizer.js?v=20261218n";
+import { renderCategoryOptionsPage } from "./components/categoryOptions.js?v=20261218n";
+import { renderChatWidget } from "./components/chatWidget.js?v=20261218n";
+import { renderCompareTray, renderSideCompareModal } from "./components/compareDrawer.js?v=20261218n";
+import { renderDealDetailsPage } from "./components/dealDetails.js?v=20261218n";
+import { renderDealerMatrix } from "./components/dealerMatrix.js?v=20261218n";
+import { renderFilterBar } from "./components/filterBar.js?v=20261218n";
 import {
   formatLocationHelper,
   formatLocationStatus,
   renderSearchPage,
-} from "./components/productQueue.js?v=20261218i";
-import { openSavedListsModal, openSettingsModal } from "./components/settingsModal.js?v=20261218i";
-import { renderSitesPage } from "./components/siteSelector.js?v=20261218i";
-import { renderWinnerSummary } from "./components/winnerSummary.js?v=20261218i";
-import { apiFetch, escapeHtml, formatMoney, showToast } from "./utils.js?v=20261218i";
+} from "./components/productQueue.js?v=20261218n";
+import { openSavedListsModal, openSettingsModal } from "./components/settingsModal.js?v=20261218n";
+import { renderSitesPage } from "./components/siteSelector.js?v=20261218n";
+import { renderWinnerSummary } from "./components/winnerSummary.js?v=20261218n";
+import {
+  apiFetch,
+  escapeHtml,
+  formatMoney,
+  renderSearchLoadingBanner,
+  showToast,
+} from "./utils.js?v=20261218n";
 
 function defaultFilters() {
   return {
@@ -34,6 +40,7 @@ function defaultFilters() {
     include_demo: true,
     include_live_api: true,
     include_manual: true,
+    use_browser_engine: true,
   };
 }
 
@@ -97,6 +104,8 @@ const state = {
   currency: "INR",
   capabilities: {},
   isComparing: false,
+  loadingStage: "",
+  verifyingOfferId: null,
   comparison: null,
   activeProductIdx: 0,
   selectedOfferId: null,
@@ -688,12 +697,21 @@ const filterBarHandlers = {
     if (state.comparison) scheduleRescore();
   },
   onFiltersChange: (nextFilters, fromTyping = false) => {
+    const needsFullRefresh =
+      (!state.filters.use_browser_engine && nextFilters.use_browser_engine) ||
+      (state.filters.in_stock_only && !nextFilters.in_stock_only);
     state.filters = nextFilters;
     if (!fromTyping) {
       const filterMount = document.getElementById("results-filter-mount");
       if (filterMount) renderFilterBar(filterMount, state, filterBarHandlers);
     }
-    if (state.comparison) scheduleRescore();
+    if (state.comparison) {
+      if (needsFullRefresh) runComparison();
+      else scheduleRescore();
+    }
+  },
+  onRefreshLivePrices: () => {
+    if (state.products.length) runComparison();
   },
   onResetFilters: () => {
     state.filters = defaultFilters();
@@ -923,6 +941,14 @@ function renderResultsPage(container) {
         <div id="results-filter-mount"></div>
       </div>
 
+      ${
+        state.isComparing
+          ? renderSearchLoadingBanner(
+              "Refreshing live website prices...",
+              "Checking live stock & updated storefront quotes across your selected stores"
+            )
+          : ""
+      }
       ${(cmp.warnings || []).map((w) => `<div class="alert alert-warning">${escapeHtml(w)}</div>`).join("")}
 
       <div id="results-content-body" class="results-stack"></div>
@@ -1178,6 +1204,34 @@ function renderCurrentPage() {
         state.weights = { ...state.weights, waive_small_order_fee: waiveFee };
         scheduleRescore();
       },
+      onVerifyLiveOffer: async (offerId) => {
+        if (!state.comparison || state.verifyingOfferId) return;
+        state.verifyingOfferId = offerId;
+        renderCurrentPage();
+        try {
+          const resp = await apiFetch("/api/offers/verify-live", {
+            method: "POST",
+            body: JSON.stringify({
+              comparison_id: state.comparison.comparison_id,
+              product_index: state.activeProductIdx,
+              offer_id: offerId,
+              force_refresh: true,
+            }),
+          });
+          if (resp.status === "ok" && resp.comparison) {
+            state.comparison = resp.comparison;
+            if (resp.updated_offer_id) state.selectedOfferId = resp.updated_offer_id;
+            showToast(resp.message || "Verified live store price.", "success");
+          } else {
+            showToast(resp.message || "Could not verify live page.", resp.status === "blocked" ? "warning" : "info");
+          }
+        } catch (err) {
+          showToast(err.message || "Live verification failed.", "danger");
+        } finally {
+          state.verifyingOfferId = null;
+          renderCurrentPage();
+        }
+      },
     });
     updateCompareTrayWidget(state.comparison.currency || state.currency);
     return;
@@ -1229,10 +1283,11 @@ async function startSmartSearch() {
     navigate("search");
     return;
   }
+  state.isComparing = true;
+  state.loadingStage = "analyze";
+  renderCurrentPage();
   await ensurePendingLocationResolved();
   await applySavedLocationFallbackIfEmpty();
-  state.isComparing = true;
-  renderCurrentPage();
   try {
     const analysis = await apiFetch("/api/search/analyze", {
       method: "POST",
@@ -1247,15 +1302,17 @@ async function startSmartSearch() {
     }
     state.optionSteps = steps;
     state.activeOptionStepIdx = 0;
-    state.isComparing = false;
 
     if (steps.length > 0) {
+      state.isComparing = false;
+      state.loadingStage = "";
       navigate("options");
     } else {
       await runComparison();
     }
   } catch {
     state.isComparing = false;
+    state.loadingStage = "";
     await runComparison();
   }
 }
@@ -1266,6 +1323,9 @@ async function runComparison() {
     navigate("search");
     return;
   }
+  state.isComparing = true;
+  state.loadingStage = "compare";
+  renderCurrentPage();
   await ensurePendingLocationResolved();
   await applySavedLocationFallbackIfEmpty();
   await ensureProductCategoriesAnalyzed();
@@ -1273,13 +1333,13 @@ async function runComparison() {
     await syncSitesForLocation(state.location);
   }
   if (!state.selectedSites.length) {
+    state.isComparing = false;
+    state.loadingStage = "";
     showToast("Select at least one website.", "warning");
     navigate("sites");
     return;
   }
 
-  state.isComparing = true;
-  renderCurrentPage();
   try {
     const resp = await apiFetch("/api/compare", {
       method: "POST",
@@ -1297,9 +1357,11 @@ async function runComparison() {
     state.tableSiteFilter = "all";
     state.pinnedOfferIds = [];
     state.isComparing = false;
+    state.loadingStage = "";
     navigate("results");
   } catch (err) {
     state.isComparing = false;
+    state.loadingStage = "";
     renderCurrentPage();
     showToast(err.message, "danger");
   }
